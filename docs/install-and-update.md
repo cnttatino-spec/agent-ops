@@ -67,7 +67,7 @@ kept.
 - **The install folder.** Agent Ops installs only into `%LOCALAPPDATA%\Programs\AgentOps`. A `/D=` folder or
   a recorded location elsewhere is refused, as is a link or junction in the install folder or in the data
   paths the installer writes; nothing is changed then.
-- **A running copy.** Setup closes only a process whose program file is exactly the `agent-ops.exe` it is
+- **A running copy.** Setup closes only a process whose program file is exactly the `agent-ops-app.exe` or `agent-ops.exe` it is
   about to replace (checked by file identity, so another copy in a neighbouring or nested folder is never
   touched). If it cannot check or close one, setup stops without changing anything and asks you to close
   Agent Ops yourself.

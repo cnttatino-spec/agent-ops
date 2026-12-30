@@ -191,6 +191,28 @@ describe.skipIf(process.platform !== 'win32')('installer helper', () => {
   );
 
   it(
+    'stops the program and its start file in one call, and skips a missing one',
+    { timeout: 120_000 },
+    async () => {
+      const root = temp('two');
+      const program = join(root, 'AgentOps', `${basename(root)}-app.exe`);
+      const start = join(root, 'AgentOps', `${basename(root)}.exe`);
+      const children = [await startCopy(program), await startCopy(start)];
+      const both = run('stop', '-Executable', `${program}|${start}`);
+      expect(both.code, both.out).toBe(0);
+      expect(both.out).toContain('stopped=2');
+      for (const child of children) await waitExit(child);
+      // The first upgrade from a version without the second file.
+      const old = await startCopy(start);
+      rmSync(program);
+      const one = run('stop', '-Executable', `${program}|${start}`);
+      expect(one.code, one.out).toBe(0);
+      expect(one.out).toContain('stopped=1');
+      await waitExit(old);
+    },
+  );
+
+  it(
     'matches by file identity: a short (8.3) or differently cased path names the same file',
     { timeout: 120_000 },
     async () => {

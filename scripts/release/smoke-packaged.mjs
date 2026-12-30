@@ -11,14 +11,15 @@
 // --dir checks an unpacked-only build, which has no installer update metadata.
 import { listPackage, extractFile } from '@electron/asar';
 import { _electron as electron } from '@playwright/test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const dirOnly = process.argv.includes('--dir');
 const unpacked = resolve(process.argv.slice(2).find((arg) => arg !== '--dir') ?? join('dist', 'electron', 'win-unpacked'));
-const exe = join(unpacked, 'agent-ops.exe');
+const exe = join(unpacked, 'agent-ops-app.exe');
 const resources = join(unpacked, 'resources');
 const failures = [];
 const check = (ok, text) => {
@@ -26,11 +27,14 @@ const check = (ok, text) => {
   if (!ok) failures.push(text);
 };
 
+const cli = join(unpacked, 'agent-ops.exe');
 check(existsSync(exe), `executable ${exe}`);
+check(existsSync(cli), 'start file agent-ops.exe');
 const asarFile = join(resources, 'app.asar');
 check(existsSync(asarFile), 'app.asar (asar packing on)');
 const entries = listPackage(asarFile, { isPack: false }).map((e) => e.replaceAll('\\', '/'));
 check(entries.includes('/out/main/index.cjs'), 'main bundle packed');
+check(entries.includes('/out/main/cli.cjs'), 'command part packed');
 check(entries.includes('/out/preload/index.cjs'), 'preload bundle packed');
 check(entries.includes('/out/renderer/index.html'), 'renderer packed');
 check(entries.includes('/out/renderer/fonts/Geist-Variable.woff2'), 'Geist font packed');
@@ -137,13 +141,52 @@ try {
     walk(root); return JSON.stringify(files);
   };
   const before = snapshot(temp);
-  const health = spawnSync(exe, ['--health-check'], { env, windowsHide: true, encoding: 'utf8', timeout: 10000 });
+  const health = spawnSync(cli, ['--health-check'], { env, windowsHide: true, encoding: 'utf8', timeout: 10000 });
   check(health.status === 0, `packaged health exits 0: ${health.status === 0 ? '' : health.stdout || health.stderr || health.error?.message || ''}`);
   const lines = health.stdout?.trim().split(/\r?\n/) ?? [];
   check(lines.length === 1, 'packaged health prints one JSON line');
   const receipt = JSON.parse(lines[0] || '{}');
   check(receipt.kind === 'agent-ops-health' && receipt.ok === true && receipt.version === metadata.version, 'packaged health verifies config and resources');
   check(snapshot(temp) === before, 'packaged health leaves the temporary data folder unchanged');
+
+  // Commands: a link in any place is saved, the start file leaves Temp empty, and
+  // a reader that closes early ends the command quietly.
+  const own = join(temp, 'temp');
+  mkdirSync(own);
+  const commandEnv = { ...env, TEMP: own, TMP: own };
+  const run = (file, args) => spawnSync(file, args, { env: commandEnv, windowsHide: true, encoding: 'utf8', timeout: 120000 });
+  const link = ['--ref', 'https://example.com/a?b=c&d=e'], item = ['--item', '7', '--kind', 'live-url'], note = ['--note', 'Lỗi: "đã sửa" 100% & xong'];
+  for (const [place, order] of [['first', [link, item, note]], ['in the middle', [item, link, note]], ['last', [item, note, link]]]) {
+    const saved = run(cli, ['--proof', ...order.flat()]);
+    check(saved.status === 0 && /^p-[0-9a-f-]{36}\r?\n$/.test(saved.stdout), `proof with the link ${place} is saved ${saved.stderr}`);
+  }
+  const shown = run(cli, ['--proof', '--show', '--item', '7']);
+  check((shown.stdout.match(/https:\/\/example\.com\/a\?b=c&d=e \(Lỗi: "đã sửa" 100% & xong\)/g) ?? []).length === 3, 'every character of the link and the note arrives');
+  check(readdirSync(own).length === 0, `commands leave nothing in Temp ${readdirSync(own).join(', ')}`);
+  // Without the start file a command needs a browser profile: only reused slots.
+  const old = run(exe, ['--proof', '--show', '--item', '7']);
+  check(old.status === 0 && old.stdout.trim() === shown.stdout.trim(), 'the program file itself still runs commands');
+  const before7 = run(cli, ['--item', '7', '--proof', '--show']);
+  check(before7.stdout === shown.stdout, 'options before the command count too');
+  const log = join(temp, 'mistakes');
+  mkdirSync(log, { recursive: true });
+  const month = new Date().toISOString().slice(0, 7);
+  writeFileSync(join(log, `${month}.jsonl`), Array.from({ length: 400 }, (_, i) => JSON.stringify({
+    v: 1, id: `m-${randomUUID()}`, at: new Date(Date.now() - i * 1000).toISOString(), kind: 'logged', bot: { id: '', name: 'Sample' }, agent: '', severity: 'low', cause: 'other',
+    what: `Sample ${i} ${'long text '.repeat(40)}`, why: 'Sample', rule: 'Sample', ruleRef: '', item: '', afterDone: false, foundBy: 'self', cwd: '' }) + '\n').join(''));
+  for (const [name, file] of [['agent-ops.exe', cli], ['agent-ops-app.exe', exe]]) {
+    const started = Date.now();
+    const outcome = await new Promise((done) => {
+      const child = spawn(file, ['--mistake', '--show', '--limit', '400'], { env: commandEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stderr = '', read = '';
+      child.stderr.on('data', (d) => (stderr += d));
+      child.stdout.once('data', (d) => { read = String(d); child.stdout.destroy(); });
+      const timer = setTimeout(() => child.kill(), 60000);
+      child.once('exit', (code) => { clearTimeout(timer); done({ code, stderr, read }); });
+    });
+    check(outcome.code === 0 && outcome.stderr.trim() === '' && outcome.read.length > 0, `${name} ends quietly when the reader closes early (${Date.now() - started} ms) ${outcome.stderr}`);
+  }
+  check(readdirSync(own).join() === 'agent-ops-command', `the program file leaves only its reused profile folder ${readdirSync(own).join(', ')}`);
 } catch (error) {
   check(false, `packaged app run: ${error.message}`);
 } finally {
