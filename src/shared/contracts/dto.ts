@@ -978,15 +978,36 @@ export interface BackupSkip {
    */
   path: string;
   reason: string;
+  /**
+   * True when the bot file was skipped but its earlier copy is kept as it
+   * was, so the backup still holds the last good version.
+   */
+  keptCopy?: boolean;
 }
 export type BackupTrigger = 'manual' | 'daily';
 /**
- * pushed: pushed to the private GitHub repo. refused: origin is not a private
- * GitHub repo. failed: gh or the push failed. nothing: nothing new to push.
- * skipped: no push was tried (the run failed first or there is no origin).
+ * pushed: pushed to the backup repository. nothing: the backup repository
+ * already holds everything. refused: the repository or branch may not be
+ * pushed to. failed: gh, reading the repository or the push failed. skipped: no
+ * push was tried because the run stopped first. Only pushed and nothing count
+ * as a finished backup.
  */
 export type BackupPushState =
   'pushed' | 'refused' | 'failed' | 'nothing' | 'skipped';
+/** A question that stopped a run; `backup:confirm` with its ID answers yes. */
+export interface BackupConfirm {
+  id: string;
+  /** remove: files leave the newest backup. restart: the branch was deleted. */
+  kind: 'remove' | 'restart';
+  /** What would be removed, relative to the Agent data folder; at most 200. */
+  files: string[];
+  total: number;
+  /** The log lines that would go: at most 50 per file; `total` counts all. */
+  lines?: { file: string; lines: string[]; total: number }[];
+}
+export interface BackupConfirmRequest {
+  id: string;
+}
 export interface BackupRun {
   trigger: BackupTrigger;
   startedAt: ISOTime;
@@ -1000,13 +1021,30 @@ export interface BackupRun {
   /** At most 500 entries; skippedTotal counts them all. */
   skipped: BackupSkip[];
   skippedTotal: number;
-  /** The new commit, or '' when nothing was committed. */
+  /** The new commit on the backup branch, or '' when none reached GitHub. */
   commit: string;
   committedFiles: number;
   push: BackupPushState;
   pushMessage: string;
   /** A plain sentence when the run stopped early, or ''. */
   error: string;
+  /** What the owner must say yes to before the backup goes on. */
+  confirm?: BackupConfirm;
+  /** When a backup last reached GitHub, this run included; '' when none did. */
+  lastReachedAt: ISOTime | '';
+}
+/** What the owner may commit in agent-skills. The app never commits it. */
+export interface BackupUncommitted {
+  /** Changed files that are safe to commit. */
+  files: number;
+  since: ISOTime;
+  /** Safe files have waited for more than 7 days. */
+  overdue: boolean;
+  /** PowerShell commands that commit exactly the safe files. */
+  commands: string[];
+  /** Files the backup refuses, so the commands leave them out; at most 200. */
+  leftOut: BackupSkip[];
+  leftOutTotal: number;
 }
 export interface BackupStatus {
   /** False when a run cannot start; `reason` says why. */
@@ -1022,6 +1060,53 @@ export interface BackupStatus {
   lastRun: BackupRun | null;
   /** When the daily run is next due, or '' when it is off. */
   nextRunAt: ISOTime | '';
+  /** Why the last run did not reach GitHub, or '' when it did. */
+  problem: string;
+  /** Changes in agent-skills that wait to be committed, or null. */
+  uncommitted: BackupUncommitted | null;
+  target: BackupTarget;
+}
+/** Where the backup pushes (Settings > Backup > Backup repository). */
+export interface BackupTarget {
+  /** owner/name, or '' when none is set and nothing is backed up. */
+  repo: string;
+  /** The configured branch; '' means defaultBranch. */
+  branch: string;
+  /** The configured sign-in account; '' means the repository owner. */
+  signInAs: string;
+  /** The branch used when none is configured. */
+  defaultBranch: string;
+  /** The gh account that pushes, or '' when no repository is set. */
+  account: string;
+  /** owner/name of origin, offered while no repository is set, or ''. */
+  suggested: string;
+  /** False in builds where backup is off; the form is read-only then. */
+  editable: boolean;
+}
+export interface BackupTargetRequest {
+  repo: string;
+  branch: string;
+  signInAs: string;
+}
+/** The answer of Check: null means it could not be told (see message). */
+export interface BackupCheck {
+  checkedAt: ISOTime;
+  repo: string;
+  account: string;
+  signedIn: boolean;
+  repoFound: boolean | null;
+  private: boolean | null;
+  push: boolean | null;
+  /** One plain sentence: what is ready or what to do. */
+  message: string;
+}
+export interface BackupSignIn {
+  /** The account gh made active by the sign-in, or '' when unknown. */
+  account: string;
+  /** The active account before the sign-in, given back to gh, or ''. */
+  restored: string;
+  /** One plain sentence for the owner. */
+  message: string;
 }
 
 export interface McpResponse {

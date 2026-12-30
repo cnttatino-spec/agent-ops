@@ -3,10 +3,12 @@ import { join, normalize } from 'node:path';
 import { abortable, checkAbort, exists } from './io';
 import type { Repo } from './overview';
 
+/** `env` adds variables for this one git process only. */
 export type GitRunner = (
   dir: string,
   args: readonly string[],
   signal: AbortSignal,
+  env?: Readonly<Record<string, string>>,
 ) => Promise<string | Uint8Array>;
 export const GIT_TIMEOUT_MS = 5000;
 const cache = new Map<string, { at: number; gh: string }>();
@@ -56,7 +58,7 @@ export const gitRunner =
     timeout = GIT_TIMEOUT_MS,
     env: NodeJS.ProcessEnv = {},
   ): GitRunner =>
-  (dir, args, signal) =>
+  (dir, args, signal, callEnv) =>
     new Promise((resolve, reject) => {
       execFile(
         'git',
@@ -66,7 +68,7 @@ export const gitRunner =
           timeout,
           windowsHide: true,
           maxBuffer,
-          env: gitEnvironment(env),
+          env: gitEnvironment({ ...env, ...callEnv }),
         },
         (error, stdout) => {
           if (error) reject(error);
@@ -84,13 +86,16 @@ export async function runGit(
   args: readonly string[],
   signal?: AbortSignal,
   timeout = GIT_TIMEOUT_MS,
+  env?: Readonly<Record<string, string>>,
 ): Promise<string> {
   const bounded = AbortSignal.any([
     AbortSignal.timeout(timeout),
     ...(signal ? [signal] : []),
   ]);
   const output = await abortable(
-    Promise.resolve().then(() => runner(root, args, bounded)),
+    Promise.resolve().then(() =>
+      env ? runner(root, args, bounded, env) : runner(root, args, bounded),
+    ),
     bounded,
   );
   return typeof output === 'string'

@@ -283,9 +283,14 @@ function backupRun(value: unknown): boolean {
   return (
     record(value) &&
     ['manual', 'daily'].includes(String(value.trigger)) &&
-    ['startedAt', 'finishedAt', 'commit', 'pushMessage', 'error'].every(
-      (key) => typeof value[key] === 'string',
-    ) &&
+    [
+      'startedAt',
+      'finishedAt',
+      'commit',
+      'pushMessage',
+      'error',
+      'lastReachedAt',
+    ].every((key) => typeof value[key] === 'string') &&
     [
       'bots',
       'copied',
@@ -297,10 +302,30 @@ function backupRun(value: unknown): boolean {
     ['pushed', 'refused', 'failed', 'nothing', 'skipped'].includes(
       String(value.push),
     ) &&
+    (value.confirm === undefined ||
+      (record(value.confirm) &&
+        typeof value.confirm.id === 'string' &&
+        ['remove', 'restart'].includes(String(value.confirm.kind)) &&
+        Array.isArray(value.confirm.files) &&
+        value.confirm.files.every((f) => typeof f === 'string') &&
+        Number.isSafeInteger(value.confirm.total) &&
+        (value.confirm.lines === undefined ||
+          (Array.isArray(value.confirm.lines) &&
+            value.confirm.lines.every(
+              (l) =>
+                record(l) &&
+                typeof l.file === 'string' &&
+                Array.isArray(l.lines) &&
+                l.lines.every((line) => typeof line === 'string') &&
+                Number.isSafeInteger(l.total),
+            ))))) &&
     Array.isArray(value.skipped) &&
     value.skipped.every(
       (s) =>
-        record(s) && typeof s.path === 'string' && typeof s.reason === 'string',
+        record(s) &&
+        typeof s.path === 'string' &&
+        typeof s.reason === 'string' &&
+        (s.keptCopy === undefined || typeof s.keptCopy === 'boolean'),
     )
   );
 }
@@ -313,7 +338,48 @@ function backup(value: Record<string, unknown>): boolean {
     typeof value.daily === 'boolean' &&
     typeof value.running === 'boolean' &&
     typeof value.nextRunAt === 'string' &&
-    (value.lastRun === null || backupRun(value.lastRun))
+    typeof value.problem === 'string' &&
+    (value.uncommitted === null ||
+      (record(value.uncommitted) &&
+        Number.isSafeInteger(value.uncommitted.files) &&
+        typeof value.uncommitted.since === 'string' &&
+        typeof value.uncommitted.overdue === 'boolean' &&
+        Array.isArray(value.uncommitted.commands) &&
+        value.uncommitted.commands.every((c) => typeof c === 'string') &&
+        Number.isSafeInteger(value.uncommitted.leftOutTotal) &&
+        Array.isArray(value.uncommitted.leftOut) &&
+        value.uncommitted.leftOut.every(
+          (s) =>
+            record(s) &&
+            typeof s.path === 'string' &&
+            typeof s.reason === 'string',
+        ))) &&
+    (value.lastRun === null || backupRun(value.lastRun)) &&
+    record(value.target) &&
+    [
+      'repo',
+      'branch',
+      'defaultBranch',
+      'signInAs',
+      'account',
+      'suggested',
+    ].every(
+      (key) =>
+        typeof (value.target as Record<string, unknown>)[key] === 'string',
+    ) &&
+    typeof value.target.editable === 'boolean'
+  );
+}
+function backupCheck(value: Record<string, unknown>): boolean {
+  const maybe = (v: unknown) => v === null || typeof v === 'boolean';
+  return (
+    ['checkedAt', 'repo', 'account', 'message'].every(
+      (key) => typeof value[key] === 'string',
+    ) &&
+    typeof value.signedIn === 'boolean' &&
+    maybe(value.repoFound) &&
+    maybe(value.private) &&
+    maybe(value.push)
   );
 }
 function scorecardFix(value: unknown): boolean {
@@ -463,8 +529,18 @@ function response(channel: keyof RequestMap, value: unknown): boolean {
       typeof value.created === 'boolean' &&
       typeof value.message === 'string'
     );
-  if (channel === 'backup:get' || channel === 'backup:run')
+  if (
+    channel === 'backup:get' ||
+    channel === 'backup:run' ||
+    channel === 'backup:confirm' ||
+    channel === 'backup:set-target'
+  )
     return backup(value);
+  if (channel === 'backup:check') return backupCheck(value);
+  if (channel === 'backup:sign-in')
+    return ['account', 'restored', 'message'].every(
+      (key) => typeof value[key] === 'string',
+    );
   if (channel === 'scorecard:get') return scorecard(value);
   if (channel === 'scorecard:approve-fix') return scorecardFix(value);
   if (channel === 'scorecard:copy-message') return value.copied === true;

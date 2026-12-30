@@ -1677,6 +1677,50 @@ button.task-count:focus-visible,
   border-color: var(--warning-text);
   color: var(--warning-text);
 }
+.backup-reminder {
+  color: var(--muted-fg);
+}
+.backup-commands,
+.backup-confirm-files pre {
+  margin: 0 0 12px;
+  max-height: 220px;
+  overflow: auto;
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.backup-commands {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  user-select: all;
+}
+.backup-confirm-files pre {
+  margin: 2px 0 6px 12px;
+  color: var(--muted-fg);
+}
+.backup-confirm-files {
+  max-height: 220px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  list-style: none;
+}
+.backup-confirm-files li {
+  overflow-wrap: anywhere;
+}
+/* Long labels: the fields wrap onto new lines before they overlap. */
+.backup-view .repo-task-add label {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backup-view .repo-task-add input {
+  width: 100%;
+  min-width: 0;
+}
 .bot-paused {
   opacity: 0.72;
 }

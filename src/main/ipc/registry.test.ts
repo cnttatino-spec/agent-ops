@@ -153,7 +153,7 @@ describe('application IPC registry', () => {
     expect(removeHandler).toHaveBeenCalledTimes(2);
   });
   it('has request validators for every document channel and rejects empty/oversized or unsafe variants', () => {
-    expect(Object.keys(requestSchemas)).toHaveLength(62);
+    expect(Object.keys(requestSchemas)).toHaveLength(66);
     expect(
       parseRequest('settings:set', {
         viewLayout: { view: 'bots', layout: 'table' },
@@ -244,6 +244,22 @@ describe('application IPC registry', () => {
     expect(parseRequest('backup:run', {})).toEqual({});
     expect(() => parseRequest('backup:run', { folder: 'C:/' })).toThrow();
     expect(() => parseRequest('backup:get', { path: 'C:/' })).toThrow();
+    const yes = { id: 'a'.repeat(64) };
+    expect(parseRequest('backup:confirm', yes)).toEqual(yes);
+    expect(() => parseRequest('backup:confirm', {})).toThrow();
+    expect(() => parseRequest('backup:confirm', { id: '../x' })).toThrow();
+    const target = { repo: 'owner/name', branch: '', signInAs: '' };
+    expect(parseRequest('backup:set-target', target)).toEqual(target);
+    expect(() =>
+      parseRequest('backup:set-target', { ...target, repo: 'x'.repeat(301) }),
+    ).toThrow();
+    expect(() =>
+      parseRequest('backup:set-target', { ...target, token: 'x' }),
+    ).toThrow();
+    expect(() => parseRequest('backup:set-target', { repo: 'a/b' })).toThrow();
+    expect(parseRequest('backup:sign-in', {})).toEqual({});
+    expect(() => parseRequest('backup:sign-in', { user: 'x' })).toThrow();
+    expect(parseRequest('backup:check', {})).toEqual({});
     // Suggestions are named by their folded words; a draft name is never a path.
     const topic = { key: 'weekly sales report' };
     expect(parseRequest('suggestions:dismiss', topic)).toEqual(topic);

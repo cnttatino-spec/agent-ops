@@ -67,7 +67,7 @@ import { sweepCommandProfiles } from './modules/runtime/temp-sweep';
 import { prepareDataFolder } from './modules/runtime/startup';
 import { orcaExecutable, processRunner } from './modules/orca';
 import { catalogGit } from './modules/catalog';
-import { backupGit, ghRunner } from './modules/backup';
+import { backupGit, ghLogin, ghRunner } from './modules/backup';
 import { streamRunner } from './modules/mcp';
 
 /** The command this program file was started with, or null to open the window. */
@@ -428,6 +428,7 @@ async function entry(): Promise<void> {
                   backup: {
                     git: backupGit,
                     gh: ghRunner,
+                    ghLogin,
                     daily: installedRuntime(scope),
                   },
                 }

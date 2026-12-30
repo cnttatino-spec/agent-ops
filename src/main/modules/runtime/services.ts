@@ -18,7 +18,7 @@ import {
 } from '../skills';
 import type { ServiceHandlers } from '../../ipc/registry';
 import { ServiceFault } from '../../ipc/errors';
-import { CoreServices, type CoreOptions } from './core';
+import { CoreServices, unwrap, type CoreOptions } from './core';
 import { activityAdapter } from './activity';
 import type { ActivityEvent } from '../activity';
 import { assertNoLegacyInstance } from './legacy-instance';
@@ -38,7 +38,7 @@ import { agentSkillsFolder, CatalogService } from '../catalog';
 import { frontMatter } from '../catalog/scan';
 import type { GitRunner } from '../plans/git';
 import { McpService, type ToolsRunner } from '../mcp';
-import { BackupService, type GhRunner } from '../backup';
+import { BackupService, type GhLogin, type GhRunner } from '../backup';
 import { botsDir } from '../catalog/paths';
 import { ScorecardService } from '../scorecard';
 import {
@@ -109,7 +109,13 @@ export interface RuntimeOptions {
    * Without it, Settings > Backup says backup is off and nothing is copied,
    * committed or pushed. Bot folders are read from the catalog's home folder.
    */
-  backup?: { git: GitRunner; gh: GhRunner; daily: boolean };
+  backup?: {
+    git: GitRunner;
+    gh: GhRunner;
+    daily: boolean;
+    /** gh's sign-in in a console window (Settings > Backup > Sign in). */
+    ghLogin?: GhLogin;
+  };
   backupChanged?: (event: { running: boolean }) => void;
   /** The clipboard for "Copy message for bot"; without it copying is refused. */
   clipboard?: { writeText(text: string): void };
@@ -227,7 +233,16 @@ export function createRuntime(options: RuntimeOptions) {
       }),
     git: options.backup?.git ?? null,
     gh: options.backup?.gh ?? null,
+    ghLogin: options.backup?.ghLogin ?? null,
     daily: options.backup?.daily ?? false,
+    target: () => core.store.get().backupTarget,
+    saveTarget: async (setting) => {
+      unwrap(
+        await core.store.mutate((draft) => {
+          draft.backupTarget = { ...setting };
+        }),
+      );
+    },
     changed: (event) => options.backupChanged?.(event),
     ...(options.log ? { log: options.log } : {}),
   });
@@ -360,6 +375,41 @@ export function createRuntime(options: RuntimeOptions) {
         .catch((e: unknown) => options.log?.('Backup', e));
       return backup.status();
     },
+    'backup:confirm': async ({ id }) => {
+      // Loads the last run, whose question this answers.
+      const status = await backup.status();
+      if (status.running || status.lastRun?.confirm?.id !== id)
+        throw new ServiceFault(
+          'CONFLICT',
+          'This changed. Look at the last run again.',
+        );
+      void backup.confirm(id).catch((e: unknown) => options.log?.('Backup', e));
+      return backup.status();
+    },
+    'backup:set-target': async (request) => {
+      try {
+        return await backup.setTarget(request);
+      } catch (e) {
+        if (e instanceof ServiceFault) throw e;
+        throw new ServiceFault(
+          'INVALID_REQUEST',
+          e instanceof Error
+            ? e.message
+            : 'The backup repository was not saved.',
+        );
+      }
+    },
+    'backup:sign-in': async () => {
+      try {
+        return await backup.signIn();
+      } catch (e) {
+        throw new ServiceFault(
+          'UNAVAILABLE',
+          e instanceof Error ? e.message : 'Sign in could not start.',
+        );
+      }
+    },
+    'backup:check': () => backup.check(),
     'scorecard:get': ({ week }) => scorecard.get(week),
     'scorecard:approve-fix': (request) => scorecard.approveFix(request),
     'scorecard:copy-message': ({ id }) => scorecard.copyMessage(id),
@@ -422,6 +472,10 @@ export function createRuntime(options: RuntimeOptions) {
       'mcp:list',
       'mcp:check',
       'backup:get',
+      // Sign in and Check change nothing of Agent Ops; Sign in waits for the
+      // owner, so it must not hold the gate that every write waits for.
+      'backup:sign-in',
+      'backup:check',
       'scorecard:get',
       'scorecard:copy-message',
       'suggestions:list',

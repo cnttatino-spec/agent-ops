@@ -80,9 +80,42 @@ answer so the view works while Orca is closed. **Mistakes** lists the mistakes a
 `agent-ops.exe --mistake` (and proofs logged with `--proof`), grouped by cause, with recurring
 mistakes flagged. **Scorecard** compares each bot's week with the last one and shows a readiness
 badge; **Suggestions** lists repeated work that no skill covers yet. **Rules & skills** is a
-read-only catalog of every rule, skill and MCP server agents can load. Settings > Backup can copy
-bot memory into a private git repository you choose. The logs live in the Agent data folder set in
+read-only catalog of every rule, skill and MCP server agents can load. Settings > Backup can save
+that folder and bot memory to a private GitHub repository you choose (see below). The logs live in the Agent data folder set in
 Settings > General.
+
+## Backup branch and restore
+
+The installed app backs up once a day to a branch of its own, `agent-ops-backup`, in the private
+repository set in **Settings > Backup**. The branch holds only backup commits: the Agent data folder
+(`agent-skills/`) as it was on disk, and each bot's memory under
+`agent-skills/bots/<bot>/memory-copy/`. It shares no history with your own branches; never merge it
+into one and never commit to it. The backup never changes your branch, staged files or working
+files, and never force pushes. Secrets, `.env` files, settings and transcripts are left out, and
+**Settings > Backup** lists every skipped file with the reason.
+
+A run that would take logs, rules or many files off the newest backup stops and asks first. The usual
+cause is a new PC that is not restored yet. To look at a backup or restore from it, get the branch
+into a new folder, which changes nothing in your own checkout:
+
+```powershell
+git clone -c core.autocrlf=false --single-branch --branch agent-ops-backup https://github.com/<owner>/<name>.git C:\backup-restore
+robocopy C:\backup-restore\agent-skills <your agent-skills folder> /S /XD memory-copy
+Copy-Item "C:\backup-restore\agent-skills\bots\<bot>\memory-copy\*" "$env:USERPROFILE\.orca\bots\<bot>\" -Recurse -Force
+```
+
+The second and third commands overwrite files with the same name, so look first whether yours are
+newer. robocopy's exit codes below 8 mean success. Delete the folder afterwards: it holds bot memory.
+
+**The backup branch is gone.** If someone deleted it on GitHub, the backup stops and says so. This PC
+still has its history: find the commit under `refs/agent-ops/backup-pushed` and push it back.
+
+```powershell
+git -C <your repository> for-each-ref refs/agent-ops
+git -C <your repository> push https://github.com/<owner>/<name>.git <commit>:refs/heads/agent-ops-backup
+```
+
+To begin again instead, click **Start a new backup branch** in **Settings > Backup**.
 
 ## Orca plugin
 

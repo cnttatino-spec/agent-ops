@@ -3,4 +3,10 @@ export {
   BACKUP_DIR_NAME,
   type BackupServiceOptions,
 } from './service';
-export { backupGit, ghRunner, type GhRunner } from './git';
+export {
+  backupGit,
+  ghLogin,
+  ghRunner,
+  type GhLogin,
+  type GhRunner,
+} from './git';

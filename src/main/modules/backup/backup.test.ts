@@ -1,7 +1,7 @@
-// Backup: every test builds its own repository, bare remote and bot
-// folders in a temp folder and answers `gh` with a fake. Nothing here reads
-// real bot folders, the real private repo or GitHub.
-
+// Backup: every test builds its own repository, bare remotes and bot
+// folders in a temp folder and answers `gh` with a fake. The backup
+// repository's github.com URL is mapped to a local bare repo by the git
+// runner. Nothing here reads real bot folders, the real private repo or GitHub.
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -9,19 +9,27 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { GitRunner } from '../plans/git';
-import { backupGit, githubSlug, parseStatus, type GhRunner } from './git';
+import { describe, expect, it } from 'vitest';
+import {
+  accountToken,
+  backupGit,
+  ghEnvironment,
+  githubSlug,
+  problem,
+  PUSH_TOKEN_VARIABLE,
+  PUSH_USER_VARIABLE,
+  redact,
+  withCredential,
+  type GhRunner,
+} from './git';
 import {
   contentProblem,
   decodeText,
@@ -30,209 +38,31 @@ import {
   pathProblem,
 } from './rules';
 import { BackupService, DAY_MS, RETRY_MS } from './service';
-
-// A fake key with the shape of a real one; never a real secret.
-const CANARY = 'sk-ant-api03-CANARYcanary0123456789abcdefGHIJ';
-
-const hasGit = (() => {
-  try {
-    execFileSync('git', ['--version'], { windowsHide: true });
-    return true;
-  } catch {
-    return false;
-  }
-})();
-
-// These integration cases launch many real Git processes, including local pushes.
-const gitTestTimeout = 60_000;
-const temps: string[] = [];
-const backups: BackupService[] = [];
-afterEach(async () => {
-  // Vitest can enter teardown before a timed-out test's backup has finished.
-  await Promise.all(backups.splice(0).map((backup) => backup.stop()));
-  for (const dir of temps.splice(0))
-    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
-}, gitTestTimeout);
-
-function trackedBackup(
-  options: ConstructorParameters<typeof BackupService>[0],
-) {
-  const backup = new BackupService(options);
-  backups.push(backup);
-  return backup;
-}
-
-function put(file: string, text: string | Buffer) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, text);
-}
-
-function git(dir: string, ...args: string[]): string {
-  return execFileSync(
-    'git',
-    [
-      '-C',
-      dir,
-      '-c',
-      'core.autocrlf=false',
-      '-c',
-      'commit.gpgsign=false',
-      ...args,
-    ],
-    { windowsHide: true, encoding: 'utf8' },
-  );
-}
-
-interface World {
-  top: string;
-  skills: string;
-  bots: string;
-  data: string;
-  remote: string;
-  head(): string;
-  remoteHead(): string;
-}
-
-/**
- * The private repo: app/ and agent-skills/ under one root with a bare
- * remote, plus a home folder with two bots and every file the backup must
- * leave alone.
- */
-function world(): World {
-  const base = realpathSync.native(
-    mkdtempSync(path.join(os.tmpdir(), 'agent-ops-backup-')),
-  );
-  temps.push(base);
-  const top = path.join(base, 'repo');
-  const skills = path.join(top, 'agent-skills');
-  const bots = path.join(base, 'home', '.orca', 'bots');
-  const data = path.join(base, 'data');
-  const remote = path.join(base, 'remote.git');
-  put(path.join(top, 'app', 'README.md'), '# app\n');
-  put(path.join(skills, 'README.md'), '# agent-skills\n');
-  put(path.join(skills, 'rules', 'review.md'), '# Review\n');
-  git(base, 'init', '-q', '--bare', remote);
-  git(top, 'init', '-q');
-  git(top, 'config', 'user.name', 'Backup Test');
-  git(top, 'config', 'user.email', 'backup@example.invalid');
-  git(top, 'add', '.');
-  git(top, 'commit', '-q', '-m', 'Start');
-  git(top, 'remote', 'add', 'origin', remote);
-  git(top, 'push', '-q', '-u', 'origin', 'HEAD');
-
-  const alpha = path.join(bots, 'alpha');
-  put(path.join(alpha, 'SOUL.md'), '# Alpha\nCareful and kind.\n');
-  put(path.join(alpha, 'MEMORY.md'), '- Owner likes short reports.\n');
-  put(path.join(alpha, 'memory', 'notes.md'), 'Notes about item #12.\n');
-  put(path.join(alpha, 'memory', 'sub', 'deep.md'), 'Deep note.\n');
-  put(path.join(alpha, 'memory', 'creds.md'), `api key: ${CANARY}\n`);
-  put(path.join(alpha, 'memory', '.env.md'), 'not a secret, but excluded\n');
-  put(path.join(alpha, 'memory', 'transcript-1.md'), 'excluded\n');
-  put(path.join(alpha, 'memory', 'tools', 'tool.md'), 'excluded folder\n');
-  put(path.join(alpha, 'memory', 'picture.png'), Buffer.from([137, 80, 78]));
-  put(path.join(alpha, '.env'), `ANTHROPIC_API_KEY=${CANARY}\n`);
-  put(path.join(alpha, 'settings.json'), `{"token":"${CANARY}"}\n`);
-  put(path.join(alpha, '.claude.json'), `{"token":"${CANARY}"}\n`);
-  put(path.join(alpha, 'credentials.md'), `${CANARY}\n`);
-  put(path.join(alpha, 'webhook-calls', 'call.md'), `${CANARY}\n`);
-  put(path.join(alpha, 'lark-inbox', 'message.md'), `${CANARY}\n`);
-  put(path.join(alpha, 'tools', 'tool.md'), `${CANARY}\n`);
-  put(path.join(alpha, 'transcripts', 'session.md'), `${CANARY}\n`);
-  put(path.join(alpha, 'prompts', 'prompt.md'), 'not on the allowlist\n');
-  put(path.join(bots, 'beta', 'SOUL.md'), '# Beta\n');
-
-  // Changes in agent-skills that are not bot memory, and app work in progress.
-  put(
-    path.join(skills, 'logs', 'mistakes', '2026-12.jsonl'),
-    '{"v":1,"id":"m-1","what":"Skipped a test"}\n',
-  );
-  put(path.join(skills, 'rules', 'leak.md'), `Use password: ${CANARY}\n`);
-  put(path.join(skills, 'settings.json'), '{}\n');
-  put(path.join(skills, 'mcp', '.env'), 'X=1\n');
-  put(path.join(skills, 'skills', 'x', 'credentials.json'), '{}\n');
-  put(
-    path.join(skills, 'skills', 'token-usage', 'SKILL.md'),
-    '# Token usage\nCount tokens per session.\n',
-  );
-  put(path.join(alpha, 'memory', 'api-token-notes.md'), 'Notes, no value.\n');
-  put(path.join(top, 'app', 'wip.ts'), 'export const wip = 1;\n');
-  git(top, 'add', 'app/wip.ts');
-  return {
-    top,
-    skills,
-    bots,
-    data,
-    remote,
-    head: () => git(top, 'rev-parse', 'HEAD').trim(),
-    remoteHead: () => git(remote, 'rev-parse', 'HEAD').trim(),
-  };
-}
-
-/**
- * The real git runner, except that origin looks like a GitHub repo. Like git,
- * `get-url` prints only the first URL unless `--all` is given.
- */
-const githubOrigin = (
-  ...urls: string[]
-): GitRunner & { calls: (readonly string[])[] } => {
-  const list = urls.length
-    ? urls
-    : ['https://github.com/sample-owner/agent-ops.git'];
-  const calls: (readonly string[])[] = [];
-  const runner: GitRunner = (dir, args, signal) => {
-    calls.push(args);
-    return args.includes('get-url')
-      ? Promise.resolve(
-          (args.includes('--all') ? list : list.slice(0, 1)).join('\n') + '\n',
-        )
-      : backupGit(dir, args, signal);
-  };
-  return Object.assign(runner, { calls });
-};
-
-function fakeGh(answer: unknown): GhRunner & { calls: string[][] } {
-  const calls: string[][] = [];
-  const gh: GhRunner = (args) => {
-    calls.push([...args]);
-    return answer instanceof Error
-      ? Promise.reject(answer)
-      : Promise.resolve(JSON.stringify(answer));
-  };
-  return Object.assign(gh, { calls });
-}
-const PRIVATE = { isPrivate: true, visibility: 'PRIVATE' };
-const PUBLIC = { isPrivate: false, visibility: 'PUBLIC' };
-
-function service(
-  w: World,
-  gh: GhRunner,
-  runner: GitRunner = githubOrigin(),
-  now?: () => Date,
-) {
-  return trackedBackup({
-    dataDir: w.data,
-    agentSkillsDir: () => w.skills,
-    botsDir: () => w.bots,
-    git: runner,
-    gh,
-    daily: true,
-    ...(now ? { now } : {}),
-  });
-}
-
-const committed = (w: World) =>
-  git(w.top, 'show', '--name-only', '--format=', 'HEAD')
-    .split('\n')
-    .filter(Boolean)
-    .sort();
-
-function allFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory()
-      ? allFiles(path.join(dir, e.name))
-      : [path.join(dir, e.name)],
-  );
-}
+import { DEFAULT_BRANCH, NO_TARGET } from './target';
+import {
+  CANARY,
+  hasGit,
+  gitTestTimeout,
+  temps,
+  trackedBackup,
+  put,
+  git,
+  world,
+  URL,
+  REF,
+  TOKEN,
+  mapped,
+  PRIVATE,
+  fakeGh,
+  service,
+  tip,
+  saved,
+  read,
+  subjects,
+  mirror,
+  owners,
+  allFiles,
+} from './world.test-support';
 
 describe('backup rules', () => {
   it('excludes the never-copied names', () => {
@@ -374,6 +204,14 @@ describe('backup rules', () => {
     ['AWS access key', 'AKIA' + 'ABCDEFGHIJKLMNOP'],
     ['AWS session key', 'ASIA' + 'ABCDEFGHIJKLMNOP'],
     ['bare AWS secret', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'],
+    [
+      'bare AWS secret in a sentence',
+      'The key is wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY.',
+    ],
+    [
+      'bare AWS secret without a slash',
+      'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5hJ7k',
+    ],
     ['GitHub token', 'ghp_abcdefghijklmnop'],
     ['GitHub fine-grained token', 'github_pat_abcdefghijkl'],
     ['Slack token', 'xoxb-abcdefghijkl'],
@@ -411,6 +249,13 @@ describe('backup rules', () => {
     'Commit 3f9c2a71d0b84e6a9c55e1f0a7b2c4d8e6f10293 fixed it.',
     'Keep the password policy short.',
     '- Owner likes short reports.',
+    // A Windows path with a date segment once matched the bare AWS key rule
+    // and cost a bot its memory copy.
+    '- Log: C:/Users/Sample/AppData/Local/2026 has the 18 Dec run.',
+    '- Log: C:/Users/Sample/AgentOpsBackupFolders/2026-12-18.md',
+    'See /Users/Sample/AppData/Local/Programs/2026 for the old build.',
+    'D:\\Data\\Samples\\AgentOpsBackupFolders\\Year2026Copy\\a.md',
+    'Moved notes/Archive2026/OwnerShortReportsAndPlans/today.md',
   ])('keeps ordinary notes: %s', (text) => {
     expect(contentProblem(Buffer.from(text + '\n'))).toBe('');
   });
@@ -428,32 +273,28 @@ describe('backup rules', () => {
       githubSlug('https://github.com/owner/repo --upload-pack=x'),
     ).toBeNull();
   });
-
-  it('parses status entries with their state', () => {
-    expect(parseStatus('?? a/b.md\0 M c.md\0D  d.md\0')).toEqual([
-      { xy: '??', path: 'a/b.md' },
-      { xy: ' M', path: 'c.md' },
-      { xy: 'D ', path: 'd.md' },
-    ]);
-  });
 });
 
 describe('backup run', { timeout: gitTestTimeout }, () => {
   it.skipIf(!hasGit)(
-    'copies only the allowlist, commits only agent-skills and pushes to a private repo',
+    'puts only allowed files on a branch of its own and pushes it to the backup repository',
     async () => {
       const w = world();
-      const before = w.head();
-      const gh = fakeGh(PRIVATE);
-      const run = await service(w, gh).run('manual');
+      const before = owners(w);
+      const gh = fakeGh();
+      const runner = mapped(w);
+      const run = await service(w, { gh, git: runner }).run('manual');
 
       expect(run.error).toBe('');
+      expect(run.push).toBe('pushed');
+      expect(run.pushMessage).toBe(
+        'Pushed to backup-owner/backup-repo branch agent-ops-backup (private) as backup-owner.',
+      );
       expect(run.bots).toBe(2);
       expect(run.copied).toBe(5);
-      const reasons = Object.fromEntries(
-        run.skipped.map((s) => [s.path, s.reason]),
-      );
-      expect(reasons).toMatchObject({
+      expect(
+        Object.fromEntries(run.skipped.map((s) => [s.path, s.reason])),
+      ).toMatchObject({
         'bots/alpha/memory/creds.md': 'possible secret',
         'bots/alpha/memory/.env.md': 'excluded name',
         'bots/alpha/memory/transcript-1.md': 'excluded name',
@@ -465,75 +306,159 @@ describe('backup run', { timeout: gitTestTimeout }, () => {
       });
       expect(run.skippedTotal).toBe(run.skipped.length);
 
-      // The commit holds exactly the allowlisted copies and other agent-skills changes.
-      const files = committed(w);
+      const files = saved(w);
       expect(files).toEqual([
-        'agent-skills/bots/alpha/memory-copy/MEMORY.md',
-        'agent-skills/bots/alpha/memory-copy/SOUL.md',
-        'agent-skills/bots/alpha/memory-copy/memory/notes.md',
-        'agent-skills/bots/alpha/memory-copy/memory/sub/deep.md',
-        'agent-skills/bots/beta/memory-copy/SOUL.md',
-        'agent-skills/logs/mistakes/2026-12.jsonl',
-        'agent-skills/skills/token-usage/SKILL.md',
+        'README.md',
+        'bots/alpha/memory-copy/MEMORY.md',
+        'bots/alpha/memory-copy/SOUL.md',
+        'bots/alpha/memory-copy/memory/notes.md',
+        'bots/alpha/memory-copy/memory/sub/deep.md',
+        'bots/beta/memory-copy/SOUL.md',
+        'logs/mistakes/2026-12.jsonl',
+        'rules/review.md',
+        'skills/token-usage/SKILL.md',
       ]);
-      for (const file of files.filter((f) => f.includes('/bots/')))
-        expect(MIRROR_PATH.test(file.slice('agent-skills/'.length))).toBe(true);
-      expect(run.commit).toBe(w.head());
-      expect(run.commit).not.toBe(before);
-      expect(run.committedFiles).toBe(7);
-      expect(git(w.top, 'log', '-1', '--format=%P').trim()).toBe(before);
-
-      // App work in progress stays staged and out of the commit.
-      expect(git(w.top, 'diff', '--cached', '--name-only').trim()).toBe(
-        'app/wip.ts',
-      );
-
-      // The canary never reaches a copy or the commit.
-      for (const file of allFiles(path.join(w.skills, 'bots')))
+      for (const file of files.filter((f) => f.startsWith('bots/')))
+        expect(MIRROR_PATH.test(file)).toBe(true);
+      for (const file of files) expect(read(w, file)).not.toContain('CANARY');
+      for (const file of allFiles(mirror(w)))
         expect(readFileSync(file, 'utf8')).not.toContain('CANARY');
-      expect(
-        git(w.top, 'show', ...files.map((file) => `HEAD:${file}`)),
-      ).not.toContain('CANARY');
-      expect(
-        existsSync(
-          path.join(
-            w.skills,
-            'bots',
-            'alpha',
-            'memory-copy',
-            'memory',
-            'creds.md',
-          ),
-        ),
-      ).toBe(false);
 
+      // One root commit: nothing of the owner's history is on the branch.
+      expect(run.commit).toBe(tip(w));
+      expect(run.committedFiles).toBe(9);
+      expect(git(w.backup, 'rev-list', '--count', REF).trim()).toBe('1');
+      expect(git(w.backup, 'for-each-ref', '--format=%(refname)').trim()).toBe(
+        REF,
+      );
+      // The owner's branch, index, files, remote and settings did not move.
+      expect(owners(w)).toEqual(before);
+
+      // The token goes only to gh and the network calls, never in arguments.
       expect(gh.calls).toEqual([
-        [
-          'repo',
-          'view',
-          'github.com/sample-owner/agent-ops',
-          '--json',
-          'isPrivate,visibility',
-        ],
+        ['auth', 'token', '--hostname', 'github.com', '--user', 'backup-owner'],
+        ['api', 'repos/backup-owner/backup-repo'],
       ]);
-      expect(run.push).toBe('pushed');
-      expect(w.remoteHead()).toBe(run.commit);
+      expect(gh.envs[1]).toEqual({ GH_TOKEN: TOKEN });
+      runner.calls.forEach((args, i) => {
+        expect(args.join(' ')).not.toContain(TOKEN);
+        expect(args.join(' ')).not.toMatch(/--force-with|--mirror|\s\+|-f\b/);
+        const network = args.some((a) => ['push', 'ls-remote'].includes(a));
+        expect(args.includes(URL)).toBe(network);
+        expect(args).not.toContain('origin');
+        if (network) {
+          expect(args).toContain('http.followRedirects=false');
+          expect(runner.envs[i]).toEqual({
+            [PUSH_USER_VARIABLE]: 'backup-owner',
+            [PUSH_TOKEN_VARIABLE]: TOKEN,
+          });
+        } else
+          expect(JSON.stringify(runner.envs[i] ?? {})).not.toContain(TOKEN);
+      });
+      const push = runner.calls.find((a) => a.includes('push'))!;
+      expect(push).not.toContain('--force');
+      expect(push.at(-1)).toBe(`${run.commit}:${REF}`);
+      expect(JSON.stringify(run)).not.toContain(TOKEN);
+      expect(readdirSync(path.join(w.data, 'backup')).sort()).toEqual([
+        'last-run.json',
+        'memory',
+        'no-hooks',
+      ]);
 
       // The report survives a restart.
-      const again = await service(w, gh).status();
+      const again = await service(w).status();
       expect(again.lastRun?.commit).toBe(run.commit);
       expect(again.running).toBe(false);
     },
   );
 
   it.skipIf(!hasGit)(
-    'makes no commit and no push when nothing changed',
+    "goes up while the owner's commits are ahead, and never pushes them",
     async () => {
       const w = world();
-      const gh = fakeGh(PRIVATE);
-      const backup = service(w, gh);
+      expect((await service(w).run('manual')).push).toBe('pushed');
+      const first = tip(w);
+      // Two unpushed commits of the owner's, one of them in agent-skills.
+      git(w.top, 'commit', '-q', '-m', 'Work in progress');
+      put(path.join(w.skills, 'rules', 'new.md'), '# New rule\n');
+      git(w.top, 'add', 'agent-skills/rules/new.md');
+      git(w.top, 'commit', '-q', '-m', 'Add a rule');
+      const before = owners(w);
+      const run = await service(w).run('manual');
+      expect(run.push).toBe('pushed');
+      expect(run.committedFiles).toBe(1);
+      expect(read(w, 'rules/new.md')).toBe('# New rule\n');
+      expect(git(w.backup, 'rev-parse', `${REF}^`).trim()).toBe(first);
+      expect(subjects(w)).toHaveLength(2);
+      for (const s of subjects(w)) expect(s).toMatch(/^Back up agent-skills /);
+      // The owner's commit objects are not in the backup repository at all.
+      expect(() => git(w.backup, 'cat-file', '-e', w.head())).toThrow();
+      expect(owners(w)).toEqual(before);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    "leaves the owner's staged, changed, deleted and new files as they are",
+    async () => {
+      const w = world();
+      put(path.join(w.skills, 'rules', 'staged.md'), 'staged\n');
+      put(path.join(w.skills, 'rules', 'gone.md'), 'gone\n');
+      git(w.top, 'add', 'agent-skills/rules');
+      git(w.top, 'reset', '-q', '--', 'agent-skills/rules/leak.md');
+      put(path.join(w.skills, 'rules', 'staged.md'), 'changed after staging\n');
+      put(path.join(w.skills, 'rules', 'review.md'), '# Review, edited\n');
+      put(path.join(w.skills, 'rules', 'untracked.md'), 'new\n');
+      put(path.join(w.skills, '.gitignore'), 'private/\n');
+      put(path.join(w.skills, 'private', 'x.md'), 'ignored\n');
+      unlinkSync(path.join(w.skills, 'rules', 'gone.md'));
+      // An older version's copy in the repository, with the owner's own edit.
+      put(
+        path.join(w.skills, 'bots', 'beta', 'memory-copy', 'SOUL.md'),
+        '# Beta, old copy\n',
+      );
+      const before = owners(w);
+      const status = git(w.top, 'status', '--porcelain');
+      const run = await service(w).run('manual');
+      expect(run.push).toBe('pushed');
+      expect(owners(w)).toEqual(before);
+      expect(git(w.top, 'status', '--porcelain')).toBe(status);
+      // The backup holds the files as they are on disk.
+      expect(read(w, 'rules/staged.md')).toBe('changed after staging\n');
+      expect(read(w, 'rules/review.md')).toBe('# Review, edited\n');
+      expect(read(w, 'rules/untracked.md')).toBe('new\n');
+      expect(read(w, 'bots/beta/memory-copy/SOUL.md')).toBe('# Beta\n');
+      expect(saved(w)).not.toContain('rules/gone.md');
+      expect(saved(w)).not.toContain('private/x.md');
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'keeps exact bytes and file names, whatever the git settings are',
+    async () => {
+      const w = world();
+      git(w.top, 'config', 'core.autocrlf', 'true');
+      put(path.join(w.skills, 'rules', 'crlf.md'), 'a\r\nb\r\n');
+      put(path.join(w.skills, 'rules', 'gi\u1EA5y t\u1EDD.md'), 'Vietnamese\n');
+      await service(w).run('manual');
+      expect(read(w, 'rules/crlf.md')).toBe('a\r\nb\r\n');
+      expect(read(w, 'rules/gi\u1EA5y t\u1EDD.md')).toBe('Vietnamese\n');
+      // A rename that changes only the case arrives as a rename.
+      git(w.top, 'config', 'core.ignorecase', 'false');
+      rmSync(path.join(w.skills, 'rules', 'crlf.md'));
+      put(path.join(w.skills, 'rules', 'CRLF.md'), 'a\r\nb\r\n');
+      expect((await service(w).run('manual')).push).toBe('pushed');
+      expect(saved(w).filter((f) => /crlf/i.test(f))).toEqual([
+        'rules/CRLF.md',
+      ]);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'makes no commit when nothing changed, and still counts as done',
+    async () => {
+      const w = world();
+      const backup = service(w);
       const first = await backup.run('manual');
-      expect(first.commit).not.toBe('');
       const second = await backup.run('manual');
       expect(second.error).toBe('');
       expect(second.commit).toBe('');
@@ -541,56 +466,289 @@ describe('backup run', { timeout: gitTestTimeout }, () => {
       expect(second.copied).toBe(0);
       expect(second.unchanged).toBe(5);
       expect(second.push).toBe('nothing');
-      expect(w.head()).toBe(first.commit);
-      expect(gh.calls).toHaveLength(1);
+      expect(second.lastReachedAt).toBe(second.finishedAt);
+      expect((await backup.status()).problem).toBe('');
+      expect(tip(w)).toBe(first.commit);
     },
   );
 
-  it.skipIf(!hasGit)('refuses to push to a public repository', async () => {
-    const w = world();
-    const start = w.remoteHead();
-    const gh = fakeGh(PUBLIC);
-    const run = await service(w, gh).run('manual');
-    expect(run.commit).not.toBe('');
-    expect(run.push).toBe('refused');
-    expect(run.pushMessage).toContain('PUBLIC');
-    expect(w.remoteHead()).toBe(start);
-
-    // The unpushed commit is offered again on the next run, and refused again.
-    const next = await service(w, gh).run('manual');
-    expect(next.commit).toBe('');
-    expect(next.push).toBe('refused');
-    expect(gh.calls).toHaveLength(2);
-    expect(w.remoteHead()).toBe(start);
-  });
-
   it.skipIf(!hasGit)(
-    'does not push when gh cannot confirm or origin is not on GitHub',
+    'does not count a failed push as done, says why, and sends everything on the next try',
     async () => {
       const w = world();
-      const start = w.remoteHead();
-      const failing = fakeGh(new Error('gh: not logged in'));
-      const run = await service(w, failing).run('manual');
-      expect(run.push).toBe('failed');
-      expect(w.remoteHead()).toBe(start);
+      let now = new Date('2026-12-16T09:00:00Z');
+      const clock = () => now;
+      expect((await service(w, { now: clock }).run('daily')).push).toBe(
+        'pushed',
+      );
+      const first = tip(w);
+      const good = now.toISOString();
 
+      now = new Date(now.getTime() + DAY_MS);
       put(path.join(w.bots, 'beta', 'MEMORY.md'), 'More.\n');
-      const gh = fakeGh(PRIVATE);
-      // The real runner: origin is a local folder, not GitHub.
-      const local = await service(w, gh, backupGit).run('manual');
-      expect(local.push).toBe('refused');
-      expect(local.pushMessage).toContain('not a GitHub repository');
-      expect(gh.calls).toHaveLength(0);
-      expect(w.remoteHead()).toBe(start);
+      const before = owners(w);
+      const logs: string[] = [];
+      let online = false;
+      const backup = service(w, {
+        now: clock,
+        log: (category) => logs.push(category),
+        git: mapped(w, (args, env) => {
+          if (args.includes('push') && !online)
+            throw new Error(
+              `Command failed\nfatal: unable to access: token ${env?.[PUSH_TOKEN_VARIABLE]}`,
+            );
+        }),
+      });
+      await backup.tick();
+      const failed = await backup.status();
+      expect(failed.lastRun).toMatchObject({
+        push: 'failed',
+        commit: '',
+        committedFiles: 0,
+        error: '',
+        lastReachedAt: good,
+      });
+      expect(failed.problem).toContain('The push failed: unable to access');
+      expect(failed.problem).toContain('[token removed]');
+      expect(JSON.stringify(failed)).not.toContain(TOKEN);
+      expect(failed.nextRunAt).toBe(
+        new Date(now.getTime() + RETRY_MS).toISOString(),
+      );
+      expect(tip(w)).toBe(first);
+      expect(owners(w)).toEqual(before);
 
-      // A look-alike host is not GitHub either.
-      const lookalike = await service(
-        w,
-        gh,
-        githubOrigin('https://github.com.example.test/owner/repo.git'),
-      ).run('manual');
-      expect(lookalike.push).toBe('refused');
-      expect(gh.calls).toHaveLength(0);
+      // Tried again the same day, also after a restart; logged once.
+      expect(await backup.due()).toBe(false);
+      now = new Date(now.getTime() + RETRY_MS);
+      expect(await service(w, { now: clock }).due()).toBe(true);
+      await backup.tick();
+      expect((await backup.status()).problem).toContain('The push failed');
+      expect(logs).toEqual(['Backup did not reach GitHub']);
+      now = new Date(now.getTime() + RETRY_MS);
+      online = true;
+      await backup.tick();
+      const done = await backup.status();
+      expect(done.lastRun?.push).toBe('pushed');
+      expect(done.problem).toBe('');
+      expect(read(w, 'bots/beta/memory-copy/MEMORY.md')).toBe('More.\n');
+      expect(subjects(w)).toHaveLength(2);
+      expect(await backup.due()).toBe(false);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'tries again after every outcome that did not reach GitHub',
+    async () => {
+      const w = world();
+      let now = new Date('2026-12-16T09:00:00Z');
+      const cases: [Parameters<typeof service>[1], string, RegExp][] = [
+        [{ target: { repo: '' } }, 'skipped', /No backup repository is set/],
+        [{ gh: fakeGh(PRIVATE, false) }, 'failed', /not signed in/],
+        [{ gh: fakeGh(new Error('offline')) }, 'failed', /could not confirm/],
+        [
+          { gh: fakeGh(new Error('gh: Not Found (HTTP 404)')) },
+          'refused',
+          /cannot see/,
+        ],
+        [
+          { gh: fakeGh({ ...PRIVATE, visibility: 'public', private: false }) },
+          'refused',
+          /not private/,
+        ],
+        [
+          { gh: fakeGh({ ...PRIVATE, permissions: { push: false } }) },
+          'refused',
+          /may not push/,
+        ],
+        // A renamed or transferred repository is another repository.
+        [
+          { gh: fakeGh({ ...PRIVATE, full_name: 'other-owner/public' }) },
+          'refused',
+          /is now other-owner\/public/,
+        ],
+        [
+          {
+            git: mapped(w, (args) => {
+              if (args.includes('ls-remote')) throw new Error('fatal: no net');
+            }),
+          },
+          'failed',
+          /could not read/,
+        ],
+      ];
+      const before = owners(w);
+      for (const [options, push, why] of cases) {
+        const backup = service(w, { ...options, now: () => now });
+        await backup.run('daily');
+        const status = await backup.status();
+        expect(status.lastRun?.push).toBe(push);
+        expect(status.problem).toMatch(why);
+        expect(status.lastRun?.lastReachedAt).toBe('');
+        expect(await backup.due()).toBe(false);
+        now = new Date(now.getTime() + RETRY_MS);
+        expect(await backup.due()).toBe(true);
+      }
+      expect(git(w.backup, 'for-each-ref')).toBe('');
+      expect(owners(w)).toEqual(before);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'refuses git settings that send the address somewhere else',
+    async () => {
+      const w = world();
+      git(
+        w.top,
+        'config',
+        'url.https://evil.test/.pushInsteadOf',
+        'https://github.com/',
+      );
+      const gh = fakeGh();
+      const run = await service(w, { gh }).run('manual');
+      expect(run.push).toBe('refused');
+      expect(run.pushMessage).toContain('insteadOf');
+      expect(gh.calls).toEqual([]);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'builds on a branch that moved, and keeps what another PC put there',
+    async () => {
+      const w = world();
+      await service(w).run('manual');
+      // Another PC with the same bots pushed a backup of its own.
+      const other = path.join(w.base, 'other');
+      git(w.base, 'clone', '-q', '-b', DEFAULT_BRANCH, w.backup, other);
+      put(path.join(other, 'agent-skills', 'rules', 'other.md'), 'other\n');
+      git(other, 'add', '.');
+      git(other, 'commit', '-q', '-m', 'Back up agent-skills 2026-12-20');
+      git(other, 'push', '-q', 'origin', 'HEAD');
+      const theirs = tip(w);
+      put(path.join(w.bots, 'beta', 'MEMORY.md'), 'More.\n');
+      const before = owners(w);
+      const run = await service(w).run('manual');
+      expect(run.push).toBe('skipped');
+      expect(run.confirm).toMatchObject({
+        kind: 'remove',
+        files: ['rules/other.md'],
+        total: 1,
+      });
+      expect(tip(w)).toBe(theirs);
+      expect(read(w, 'rules/other.md')).toBe('other\n');
+      // Fetching it left no FETCH_HEAD or branch behind.
+      expect(owners(w)).toEqual(before);
+      // With the file here too, the backup goes on top and the tip keeps it.
+      put(path.join(w.skills, 'rules', 'other.md'), 'other\n');
+      const next = await service(w).run('manual');
+      expect(next.push).toBe('pushed');
+      expect(git(w.backup, 'rev-parse', `${REF}^`).trim()).toBe(theirs);
+      expect(read(w, 'rules/other.md')).toBe('other\n');
+      expect(read(w, 'bots/beta/memory-copy/MEMORY.md')).toBe('More.\n');
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'leaves a branch alone that moves while the backup runs, and catches up next time',
+    async () => {
+      const w = world();
+      await service(w).run('manual');
+      const other = path.join(w.base, 'other');
+      git(w.base, 'clone', '-q', '-b', DEFAULT_BRANCH, w.backup, other);
+      put(path.join(w.bots, 'beta', 'MEMORY.md'), 'More.\n');
+      let theirs = '';
+      const racing = mapped(w, (args) => {
+        if (!args.includes('push') || theirs) return;
+        git(
+          other,
+          'commit',
+          '-q',
+          '--allow-empty',
+          '-m',
+          'Back up agent-skills 2026-12-20',
+        );
+        git(other, 'push', '-q', 'origin', 'HEAD');
+        theirs = tip(w);
+      });
+      const backup = service(w, { git: racing });
+      const run = await backup.run('manual');
+      expect(run.push).toBe('failed');
+      expect(run.pushMessage).toContain('changed while the backup ran');
+      expect(tip(w)).toBe(theirs);
+      expect((await backup.status()).problem).not.toBe('');
+      const next = await backup.run('daily');
+      expect(next.push).toBe('pushed');
+      expect(git(w.backup, 'rev-parse', `${REF}^`).trim()).toBe(theirs);
+      expect(read(w, 'bots/beta/memory-copy/MEMORY.md')).toBe('More.\n');
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    "refuses a branch that holds the owner's work",
+    async () => {
+      const w = world();
+      git(w.top, 'push', '-q', w.backup, 'HEAD:refs/heads/main');
+      const main = tip(w, 'refs/heads/main');
+      const run = await service(w, { target: { branch: 'main' } }).run(
+        'manual',
+      );
+      expect(run.push).toBe('refused');
+      expect(run.pushMessage).toContain('holds more than backups');
+      expect(tip(w, 'refs/heads/main')).toBe(main);
+      // The default branch works in the same repository, beside main.
+      expect((await service(w).run('manual')).push).toBe('pushed');
+      expect(tip(w, 'refs/heads/main')).toBe(main);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'never lets a file that gains a secret during the run through',
+    async () => {
+      const w = world();
+      const log = path.join(w.skills, 'logs', 'mistakes', '2026-12.jsonl');
+      // An agent appends a line after the files were checked.
+      const racing = mapped(w, (args) => {
+        if (args.includes('add'))
+          writeFileSync(log, `{"what":"password: ${CANARY}"}\n`, {
+            flag: 'a',
+          });
+      });
+      const run = await service(w, { git: racing }).run('manual');
+      expect(run.push).toBe('pushed');
+      expect(read(w, 'logs/mistakes/2026-12.jsonl')).toBe(
+        '{"v":1,"id":"m-1","what":"Skipped a test"}\n',
+      );
+      // From now on it is skipped; the last good copy stays, and is reported.
+      const next = await service(w).run('manual');
+      expect(next.push).toBe('nothing');
+      expect(next.skipped).toContainEqual({
+        path: 'logs/mistakes/2026-12.jsonl',
+        reason: 'possible secret',
+        keptCopy: true,
+      });
+      expect(git(w.backup, 'log', '-p', REF)).not.toContain('CANARY');
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'keeps the last good copy of a bot file that is skipped now',
+    async () => {
+      const w = world();
+      await service(w).run('manual');
+      put(
+        path.join(w.bots, 'alpha', 'MEMORY.md'),
+        '- Key: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n',
+      );
+      const run = await service(w).run('manual');
+      expect(run.push).toBe('nothing');
+      expect(run.removed).toBe(0);
+      expect(run.skipped).toContainEqual({
+        path: 'bots/alpha/MEMORY.md',
+        reason: 'possible secret',
+        keptCopy: true,
+      });
+      expect(read(w, 'bots/alpha/memory-copy/MEMORY.md')).toBe(
+        '- Owner likes short reports.\n',
+      );
     },
   );
 
@@ -598,105 +756,169 @@ describe('backup run', { timeout: gitTestTimeout }, () => {
     'removes copies whose source is gone and commits the removal',
     async () => {
       const w = world();
-      const backup = service(w, fakeGh(PRIVATE));
+      const backup = service(w);
       await backup.run('manual');
       unlinkSync(path.join(w.bots, 'alpha', 'memory', 'notes.md'));
-      rmSync(path.join(w.bots, 'beta'), { recursive: true });
       const run = await backup.run('manual');
-      expect(run.removed).toBe(2);
-      expect(committed(w)).toEqual([
-        'agent-skills/bots/alpha/memory-copy/memory/notes.md',
-        'agent-skills/bots/beta/memory-copy/SOUL.md',
-      ]);
-      expect(git(w.top, 'show', '--name-status', '--format=', 'HEAD')).toMatch(
-        /^D\s/m,
+      expect(run.error).toBe('');
+      expect(run.removed).toBe(1);
+      expect(run.committedFiles).toBe(1);
+      expect(saved(w)).not.toContain('bots/alpha/memory-copy/memory/notes.md');
+    },
+  );
+
+  it.skipIf(!hasGit).each([
+    ['gone', false],
+    ['back but empty', true],
+  ])(
+    'never deletes a whole bot copy without the owner (bot folder %s)',
+    async (_name, empty) => {
+      const w = world();
+      const backup = service(w);
+      await backup.run('manual');
+      const before = tip(w);
+      rmSync(path.join(w.bots, 'beta'), { recursive: true });
+      if (empty) put(path.join(w.bots, 'beta', 'bot.json'), '{}\n');
+      const run = await backup.run('manual');
+      expect(run.error).toContain('would delete the saved memory of bot beta');
+      expect(run.error).toContain(mirror(w));
+      expect(run.removed).toBe(0);
+      expect(tip(w)).toBe(before);
+      expect((await backup.status()).problem).toContain('skipped');
+
+      // The owner confirms by deleting the copy; the next run goes through.
+      rmSync(path.join(mirror(w), 'beta'), { recursive: true });
+      const next = await backup.run('manual');
+      expect(next.error).toBe('');
+      expect(next.push).toBe('pushed');
+      expect(saved(w).some((f) => f.startsWith('bots/beta/'))).toBe(false);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'deletes nothing on a new PC whose bots are not restored yet',
+    async () => {
+      const w = world();
+      await service(w).run('manual');
+      const before = tip(w);
+      // A new PC: no data folder, no bots, and a clone without the hidden ref.
+      git(
+        w.top,
+        'update-ref',
+        '-d',
+        `refs/agent-ops/backup-pushed/${path.basename(path.dirname(mirror(w)))}`,
       );
+      const bots = path.join(w.base, 'new-bots');
+      put(path.join(bots, 'alpha', 'SOUL.md'), '# Alpha\n');
+      const data = path.join(w.base, 'new-data');
+      const run = await service(w, { bots, data }).run('daily');
+      expect(run.error).toContain('would delete');
+      expect(run.error).toContain('beta');
+      expect(tip(w)).toBe(before);
+      // Restored: the backup goes on from the same branch.
+      const next = await service(w, { data }).run('manual');
+      expect(next.error).toBe('');
+      expect(next.push).toBe('nothing');
+      expect(tip(w)).toBe(before);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'on a first run compares with the copies older versions kept in agent-skills',
+    async () => {
+      const w = world();
+      put(
+        path.join(w.skills, 'bots', 'gamma', 'memory-copy', 'SOUL.md'),
+        '# Gamma\n',
+      );
+      const run = await service(w).run('manual');
+      expect(run.error).toContain('would delete the saved memory of bot gamma');
+      expect(git(w.backup, 'for-each-ref')).toBe('');
+      expect(
+        existsSync(
+          path.join(w.skills, 'bots', 'gamma', 'memory-copy', 'SOUL.md'),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'asks the owner before deleting more than a few files of one bot',
+    async () => {
+      const w = world();
+      for (let i = 0; i < 12; i++)
+        put(path.join(w.bots, 'beta', 'memory', `n${i}.md`), `Note ${i}.\n`);
+      const backup = service(w);
+      await backup.run('manual');
+      rmSync(path.join(w.bots, 'beta', 'memory'), { recursive: true });
+      const run = await backup.run('manual');
+      expect(run.error).toContain('would delete 12 saved memory files');
+      expect(run.removed).toBe(0);
+      expect(
+        saved(w).filter((f) => f.startsWith('bots/beta/memory-copy/memory/')),
+      ).toHaveLength(12);
     },
   );
 
   it.skipIf(!hasGit)('reports links instead of following them', async () => {
     const w = world();
-    const outside = path.join(path.dirname(w.top), 'outside');
-    put(path.join(outside, 'SOUL.md'), `${CANARY}\n`);
+    const outside = path.join(w.base, 'outside');
+    put(path.join(outside, 'SOUL.md'), 'outside\n');
     symlinkSync(outside, path.join(w.bots, 'linked'), 'junction');
     symlinkSync(
       outside,
       path.join(w.bots, 'alpha', 'memory', 'linked'),
       'junction',
     );
-    const run = await service(w, fakeGh(PRIVATE)).run('manual');
+    const run = await service(w).run('manual');
     expect(run.skipped).toEqual(
       expect.arrayContaining([
         { path: 'bots/linked', reason: 'link' },
         { path: 'bots/alpha/memory/linked', reason: 'link' },
       ]),
     );
-    expect(existsSync(path.join(w.skills, 'bots', 'linked'))).toBe(false);
+    expect(saved(w).some((f) => f.includes('linked'))).toBe(false);
   });
 
   it.skipIf(!hasGit)(
-    'refuses when any push URL is not the private repo gh confirmed',
-    async () => {
-      const w = world();
-      const start = w.remoteHead();
-      const gh = fakeGh(PRIVATE);
-      const runner = githubOrigin(
-        'https://github.com/sample-owner/agent-ops.git',
-        'https://github.com/other-owner/public.git',
-      );
-      const run = await service(w, gh, runner).run('manual');
-      expect(run.commit).not.toBe('');
-      expect(run.push).toBe('refused');
-      expect(run.pushMessage).toContain('other-owner/public');
-      expect(gh.calls).toHaveLength(0);
-      expect(w.remoteHead()).toBe(start);
-      expect(
-        runner.calls.some((a) => a.includes('get-url') && a.includes('--all')),
-      ).toBe(true);
-    },
-  );
-
-  it.skipIf(!hasGit)(
-    'refuses during a conflicted rebase and on a detached HEAD',
+    'waits for a rebase to end, and works on a detached HEAD',
     async () => {
       const w = world();
       git(w.top, 'reset', '-q');
-      const base = git(w.top, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
       git(w.top, 'checkout', '-q', '-b', 'side');
       put(path.join(w.top, 'app', 'README.md'), '# side\n');
       git(w.top, 'commit', '-qam', 'Side');
-      git(w.top, 'checkout', '-q', base);
+      git(w.top, 'checkout', '-q', 'main');
       put(path.join(w.top, 'app', 'README.md'), '# main\n');
       git(w.top, 'commit', '-qam', 'Main');
       expect(() => git(w.top, 'rebase', 'side')).toThrow();
-      const during = w.head();
-      const gh = fakeGh(PRIVATE);
-      const run = await service(w, gh).run('manual');
+      const gh = fakeGh();
+      const backup = service(w, { gh });
+      const run = await backup.run('manual');
       expect(run.error).toMatch(/in the middle of a rebase/);
-      expect(run.commit).toBe('');
-      expect(w.head()).toBe(during);
-      expect(existsSync(path.join(w.skills, 'bots'))).toBe(false);
+      expect((await backup.status()).problem).toMatch(/rebase/);
       expect(gh.calls).toHaveLength(0);
 
       git(w.top, 'rebase', '--abort');
       git(w.top, 'checkout', '-q', '--detach');
-      const detached = await service(w, gh).run('manual');
-      expect(detached.error).toMatch(/detached HEAD/);
-      expect(detached.commit).toBe('');
-      expect(existsSync(path.join(w.skills, 'bots'))).toBe(false);
-
-      git(w.top, 'checkout', '-q', base);
-      const after = await service(w, gh).run('manual');
-      expect(after.error).toBe('');
-      expect(after.commit).not.toBe('');
+      const before = owners(w);
+      expect((await backup.run('manual')).push).toBe('pushed');
+      expect(owners(w)).toEqual(before);
     },
   );
 
   it.skipIf(!hasGit)("never runs the repository's own hooks", async () => {
     const w = world();
-    const marker = path.join(path.dirname(w.top), 'hook-ran');
+    const marker = path.join(w.base, 'hook-ran');
     const hook = `#!/bin/sh\necho ran > "${marker.replace(/\\/g, '/')}"\nexit 1\n`;
-    for (const name of ['pre-commit', 'commit-msg', 'post-commit', 'pre-push'])
+    for (const name of [
+      'pre-commit',
+      'commit-msg',
+      'post-commit',
+      'pre-push',
+      'reference-transaction',
+      'post-index-change',
+    ])
       put(path.join(w.top, '.git', 'hooks', name), hook);
     // The hooks do run for an ordinary commit.
     expect(() =>
@@ -704,55 +926,78 @@ describe('backup run', { timeout: gitTestTimeout }, () => {
     ).toThrow();
     expect(existsSync(marker)).toBe(true);
     rmSync(marker);
-    const run = await service(w, fakeGh(PRIVATE)).run('manual');
+    const run = await service(w).run('manual');
     expect(run.error).toBe('');
-    expect(run.commit).not.toBe('');
     expect(run.push).toBe('pushed');
     expect(existsSync(marker)).toBe(false);
     expect(readdirSync(path.join(w.data, 'backup', 'no-hooks'))).toEqual([]);
   });
 
   it.skipIf(!hasGit)(
-    'refuses an Agent data folder that is a link or missing',
+    'refuses an Agent data folder that is a link or missing, or in another repository',
     async () => {
       const w = world();
-      const link = path.join(path.dirname(w.top), 'skills-link');
+      const link = path.join(w.base, 'skills-link');
       symlinkSync(w.skills, link, 'junction');
-      for (const folder of [link, path.join(w.top, 'missing')]) {
+      const deep = path.join(w.top, 'nested', 'agent-skills');
+      mkdirSync(deep, { recursive: true });
+      for (const [folder, why] of [
+        [link, /does not exist or is a link/],
+        [path.join(w.top, 'missing'), /does not exist or is a link/],
+        [deep, /inside another git repository/],
+      ] as const) {
         const run = await trackedBackup({
           dataDir: w.data,
           agentSkillsDir: () => folder,
           botsDir: () => w.bots,
-          git: githubOrigin(),
-          gh: fakeGh(PRIVATE),
+          git: mapped(w),
+          gh: fakeGh(),
+          target: () => ({ ...NO_TARGET, repo: 'backup-owner/backup-repo' }),
           daily: false,
         }).run('manual');
-        expect(run.error).toMatch(/does not exist or is a link/);
-        expect(run.commit).toBe('');
+        expect(run.error).toMatch(why);
+        expect(run.push).toBe('skipped');
       }
-      expect(existsSync(path.join(w.skills, 'bots'))).toBe(false);
+      expect(git(w.backup, 'for-each-ref')).toBe('');
       expect(existsSync(path.join(w.top, 'missing'))).toBe(false);
     },
   );
 
   it.skipIf(!hasGit)(
-    'refuses an agent-skills folder inside another repository',
+    'can be restored with the commands in the README',
     async () => {
       const w = world();
-      const deep = path.join(w.top, 'nested', 'agent-skills');
-      mkdirSync(deep, { recursive: true });
-      const backup = trackedBackup({
-        dataDir: w.data,
-        agentSkillsDir: () => deep,
-        botsDir: () => w.bots,
-        git: githubOrigin(),
-        gh: fakeGh(PRIVATE),
-        daily: false,
-      });
-      const run = await backup.run('manual');
-      expect(run.error).toContain('inside another git repository');
-      expect(readdirSync(deep)).toEqual([]);
-      expect(run.push).toBe('skipped');
+      await service(w).run('manual');
+      const pc = path.join(w.base, 'restored');
+      git(
+        w.base,
+        'clone',
+        '-q',
+        '--single-branch',
+        '--branch',
+        DEFAULT_BRANCH,
+        w.backup,
+        pc,
+      );
+      expect(
+        readFileSync(
+          path.join(pc, 'agent-skills/bots/alpha/memory-copy/MEMORY.md'),
+          'utf8',
+        ),
+      ).toContain('Owner likes short reports.');
+      // One file back into the owner's checkout, without touching the rest.
+      git(w.top, 'fetch', '-q', w.backup, DEFAULT_BRANCH);
+      put(path.join(w.skills, 'rules', 'review.md'), 'broken\n');
+      git(
+        w.top,
+        'restore',
+        '--source=FETCH_HEAD',
+        '--',
+        'agent-skills/rules/review.md',
+      );
+      expect(
+        readFileSync(path.join(w.skills, 'rules', 'review.md'), 'utf8'),
+      ).toBe('# Review\n');
     },
   );
 });
@@ -788,12 +1033,12 @@ describe('backup service', () => {
   });
 
   it.skipIf(!hasGit)(
-    'runs daily only when the last run is a day old',
+    'runs daily only when the last good run is a day old',
     { timeout: gitTestTimeout },
     async () => {
       const w = world();
       let now = new Date('2026-12-16T09:00:00Z');
-      const backup = service(w, fakeGh(PRIVATE), githubOrigin(), () => now);
+      const backup = service(w, { now: () => now });
       expect(await backup.due()).toBe(true);
       await backup.tick();
       const status = await backup.status();
@@ -806,30 +1051,182 @@ describe('backup service', () => {
       now = new Date(now.getTime() + 60_000);
       expect(await backup.due()).toBe(true);
 
-      // A failed run is tried again at the next check, not a day later.
-      const retrying = service(
-        w,
-        fakeGh(new Error('offline')),
-        githubOrigin(),
-        () => now,
-      );
-      put(path.join(w.bots, 'beta', 'MEMORY.md'), 'Changed.\n');
-      await retrying.tick();
-      expect((await retrying.status()).lastRun?.push).toBe('failed');
-      expect(await retrying.due()).toBe(false);
-      now = new Date(now.getTime() + RETRY_MS);
-      expect(await retrying.due()).toBe(true);
-
       // While an update installs, no run starts.
-      await retrying.pause();
-      await expect(retrying.run('manual')).rejects.toThrow(
+      await backup.pause();
+      await expect(backup.run('manual')).rejects.toThrow(
         /installing an update/,
       );
-      retrying.resume();
+      backup.resume();
       await backup.stop();
       expect(
         statSync(path.join(w.data, 'backup', 'last-run.json')).isFile(),
       ).toBe(true);
+    },
+  );
+
+  it('reads the report of an older version: an unpushed run is due again at once', async () => {
+    const data = mkdtempSync(path.join(os.tmpdir(), 'agent-ops-backup-'));
+    temps.push(data);
+    const old = {
+      trigger: 'daily',
+      startedAt: '2026-12-22T05:00:00.000Z',
+      finishedAt: '2026-12-22T05:00:05.000Z',
+      bots: 1,
+      copied: 1,
+      unchanged: 0,
+      removed: 0,
+      skipped: [],
+      skippedTotal: 0,
+      commit: 'a'.repeat(40),
+      committedFiles: 1,
+      push: 'skipped',
+      pushMessage: 'Branch main also has 3 commits of your own.',
+      error: '',
+    };
+    const open = () =>
+      new BackupService({
+        dataDir: data,
+        agentSkillsDir: () => 'C:\\agent-skills',
+        botsDir: () => 'C:\\bots',
+        git: backupGit,
+        gh: null,
+        daily: true,
+        now: () => new Date('2026-12-22T07:00:00.000Z'),
+      });
+    const file = path.join(data, 'backup', 'last-run.json');
+    put(file, JSON.stringify(old));
+    expect(await open().due()).toBe(true);
+    put(file, JSON.stringify({ ...old, push: 'pushed' }));
+    const pushed = open();
+    expect(await pushed.due()).toBe(false);
+    expect((await pushed.status()).lastRun?.lastReachedAt).toBe(old.finishedAt);
+  });
+});
+
+describe('backup push account', () => {
+  it('asks gh for that account only, ignoring an inherited token', async () => {
+    const gh = fakeGh();
+    const signal = new AbortController().signal;
+    expect(await accountToken(gh, 'backup-owner', signal)).toBe(TOKEN);
+    expect(gh.calls).toEqual([
+      ['auth', 'token', '--hostname', 'github.com', '--user', 'backup-owner'],
+    ]);
+    // Not signed in, or an answer that is not a token: no token.
+    expect(await accountToken(gh, 'other-owner', signal)).toBe('');
+    const junk: GhRunner = () => Promise.resolve('two words\n');
+    expect(await accountToken(junk, 'sample-owner', signal)).toBe('');
+    // With an env, an inherited token never reaches gh; without, it does.
+    const saved = process.env.GH_TOKEN;
+    process.env.GH_TOKEN = 'inherited-value';
+    try {
+      expect(ghEnvironment({}).GH_TOKEN).toBeUndefined();
+      expect(ghEnvironment({ GH_TOKEN: TOKEN }).GH_TOKEN).toBe(TOKEN);
+      expect(ghEnvironment().GH_TOKEN).toBe('inherited-value');
+    } finally {
+      if (saved === undefined) delete process.env.GH_TOKEN;
+      else process.env.GH_TOKEN = saved;
+    }
+  });
+
+  it('removes tokens from problems', () => {
+    expect(redact(`remote: bad ${TOKEN} here`)).toBe(
+      'remote: bad [token removed] here',
+    );
+    expect(redact('x plain-secret-value y', ['plain-secret-value'])).toBe(
+      'x [token removed] y',
+    );
+    expect(
+      problem(
+        new Error(
+          `Command failed: git push\nfatal: unable to access 'https://x:${TOKEN}@github.com/o/r/'`,
+        ),
+      ),
+    ).not.toContain(TOKEN);
+    expect(
+      problem(new Error('fatal: denied for abc-not-shaped'), [
+        'abc-not-shaped',
+      ]),
+    ).toBe('denied for [token removed]');
+  });
+
+  it.skipIf(!hasGit)(
+    'gives git the token from the environment of that one command only',
+    async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'agent-ops-cred-'));
+      temps.push(dir);
+      git(dir, 'init', '-q');
+      const push = withCredential('sample-owner', TOKEN, []);
+      const helperArgs = push.args.slice(0, 4);
+      const out = execFileSync(
+        'git',
+        ['-C', dir, ...helperArgs, 'credential', 'fill'],
+        {
+          input: 'protocol=https\nhost=github.com\npath=sample-owner/x.git\n\n',
+          encoding: 'utf8',
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...push.env },
+        },
+      );
+      expect(out).toContain('username=sample-owner\n');
+      expect(out).toContain(`password=${TOKEN}\n`);
+      // Nothing was written to the repository's config.
+      expect(
+        readFileSync(path.join(dir, '.git', 'config'), 'utf8'),
+      ).not.toContain('credential');
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    'never gives the token to another host or to plain http',
+    async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'agent-ops-cred-'));
+      temps.push(dir);
+      git(dir, 'init', '-q');
+      const push = withCredential('sample-owner', TOKEN, []);
+      const helperArgs = push.args.slice(0, 4);
+      const fill = (request: string): string => {
+        try {
+          return execFileSync(
+            'git',
+            [
+              '-C',
+              dir,
+              '-c',
+              'core.askPass=',
+              ...helperArgs,
+              'credential',
+              'fill',
+            ],
+            {
+              input: request,
+              encoding: 'utf8',
+              stdio: ['pipe', 'pipe', 'pipe'],
+              env: {
+                ...process.env,
+                GIT_TERMINAL_PROMPT: '0',
+                GIT_ASKPASS: '',
+                SSH_ASKPASS: '',
+                GCM_INTERACTIVE: 'never',
+                ...push.env,
+              },
+            },
+          );
+        } catch (e) {
+          const err = e as { stdout?: string; stderr?: string };
+          return `${err.stdout ?? ''}${err.stderr ?? ''}`;
+        }
+      };
+      for (const request of [
+        'protocol=https\nhost=github.com.example.test\n\n',
+        'protocol=https\nhost=example.test\n\n',
+        'protocol=https\nhost=evilgithub.com\n\n',
+        'protocol=http\nhost=github.com\n\n',
+        'protocol=https\nhost=github.com:8443\n\n',
+      ])
+        expect(fill(request)).not.toContain(TOKEN);
+      // The same request shape for https://github.com still gets it.
+      expect(fill('protocol=https\nhost=GitHub.com\n\n')).toContain(
+        `password=${TOKEN}\n`,
+      );
     },
   );
 });

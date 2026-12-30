@@ -277,6 +277,14 @@ export const requestSchemas = {
   'mcp:check': object({ id: botId }),
   'backup:get': empty,
   'backup:run': empty,
+  'backup:confirm': object({ id: text(64, 64, /^[0-9a-f]{64}$/) }),
+  'backup:set-target': object({
+    repo: text(300, 0),
+    branch: text(200, 0),
+    signInAs: text(39, 0),
+  }),
+  'backup:sign-in': empty,
+  'backup:check': empty,
   'scorecard:get': object({
     week: optional(text(8, 4, /^(?:this|last|\d{4}-W\d{2})$/)),
   }),

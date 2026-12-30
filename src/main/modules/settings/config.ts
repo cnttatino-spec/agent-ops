@@ -20,6 +20,11 @@ import {
   type ViewLayouts,
   type ReadinessThresholds,
 } from '../../../shared/contracts/dto';
+import {
+  NO_TARGET,
+  readTarget,
+  type BackupTargetSetting,
+} from '../backup/target';
 
 export const CONFIG_VERSION = 1;
 export const MAX_PROJECT_NAME_BYTES = 120;
@@ -65,6 +70,8 @@ export interface AppConfig {
   readiness: ReadinessThresholds;
   viewLayouts: ViewLayouts;
   readOnlyTaskSources?: TaskListSource[];
+  /** Where the daily backup pushes; an empty repo means nothing is backed up. */
+  backupTarget: BackupTargetSetting;
   pickerDirectory: string;
   /** Owned by the Skills module; kept verbatim (undefined when absent). */
   integrations?: unknown;
@@ -88,6 +95,7 @@ export function defaultConfig(): AppConfig {
     agentDataDir: '',
     readiness: { ...DEFAULT_READINESS },
     viewLayouts: {},
+    backupTarget: { ...NO_TARGET },
     pickerDirectory: '',
     extra: {},
   };
@@ -184,6 +192,7 @@ const KNOWN_KEYS = new Set([
   'readiness',
   'viewLayouts',
   'readOnlyTaskSources',
+  'backupTarget',
   'pickerDirectory',
   'integrations',
   'integrationsSeeded',
@@ -271,6 +280,8 @@ export function parseConfig(text: string): AppConfig {
     agentDataDir: field(raw, 'agentDataDir', 'string', ''),
     readiness: parseReadiness(raw.readiness),
     viewLayouts: readViewLayouts(raw.viewLayouts),
+    // A bad saved value means no backup repository, never unreadable settings.
+    backupTarget: readTarget(raw.backupTarget),
     pickerDirectory: field(raw, 'pickerDirectory', 'string', ''),
     extra,
   };
@@ -333,6 +344,13 @@ export function validateConfig(c: AppConfig): string {
   }
   if (!validAgentDataDir(c.agentDataDir))
     return 'the Agent data folder must be an absolute path on this computer';
+  const target = readTarget(c.backupTarget);
+  if (
+    target.repo !== c.backupTarget.repo ||
+    target.branch !== c.backupTarget.branch ||
+    target.signInAs !== c.backupTarget.signInAs
+  )
+    return 'the backup repository must be a GitHub owner/name';
   return '';
 }
 
@@ -367,6 +385,12 @@ export function serializeConfig(c: AppConfig): string {
   if (c.readOnlyTaskSources !== undefined)
     out.readOnlyTaskSources = c.readOnlyTaskSources;
   if (Object.keys(c.viewLayouts).length) out.viewLayouts = c.viewLayouts;
+  if (c.backupTarget.repo !== '')
+    out.backupTarget = {
+      repo: c.backupTarget.repo,
+      ...(c.backupTarget.branch ? { branch: c.backupTarget.branch } : {}),
+      ...(c.backupTarget.signInAs ? { signInAs: c.backupTarget.signInAs } : {}),
+    };
   if (c.pickerDirectory !== '') out.pickerDirectory = c.pickerDirectory;
   if (c.integrations !== undefined) out.integrations = c.integrations;
   if (c.integrationsSeeded !== undefined)

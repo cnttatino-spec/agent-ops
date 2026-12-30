@@ -116,6 +116,10 @@ export function createBridge(
     backup: {
       get: call('backup:get'),
       run: call('backup:run'),
+      confirm: call('backup:confirm'),
+      setTarget: call('backup:set-target'),
+      signIn: call('backup:sign-in'),
+      check: call('backup:check'),
       onChanged: (listener) => subscribe('backup:changed', listener),
     },
     scorecard: {

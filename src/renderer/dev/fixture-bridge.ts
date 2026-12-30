@@ -446,6 +446,7 @@ export function createFixtureBridge(
   >();
   const logs = sampleMistakes();
   const backup = sampleBackup(mode);
+  let backupRuns = 0;
   const card = sampleScorecard();
   const suggestions = sampleSuggestions(mode);
   const emit = <C extends keyof EventMap>(channel: C, value: EventMap[C]) => {
@@ -1051,16 +1052,120 @@ export function createFixtureBridge(
                     push: 'skipped' as const,
                     pushMessage: 'Nothing was pushed.',
                     error:
-                      'The repository is in the middle of a rebase, so nothing was backed up. Finish or abort it, and the next run backs up.',
+                      'The repository is in the middle of a rebase, so nothing was backed up. Finish or abort it; the backup tries again later.',
                   }
                 : {
                     push: 'nothing' as const,
-                    pushMessage: 'Nothing new to push.',
+                    pushMessage:
+                      'Nothing new: sample-owner/private-backup branch agent-ops-backup already holds everything.',
                   }),
             };
+            if (mode === 'error' && ++backupRuns > 1) {
+              const files = [
+                'bots/sample-director/memory-copy/memory/notes.md',
+                'logs/mistakes/2026-12.jsonl (2 lines)',
+                'logs/scorecards/2026-W50.json',
+                'rules/sample-rule.md',
+              ];
+              backup.lastRun.error = `The backup was stopped because it would remove 4 files or log lines that this PC does not have, and the newest backup was not made by this PC: ${files.join(', ')}. Nothing was removed or pushed.`;
+              backup.lastRun.confirm = {
+                id: 'a'.repeat(64),
+                kind: 'remove',
+                files,
+                total: 4,
+                lines: [
+                  {
+                    file: 'logs/mistakes/2026-12.jsonl',
+                    lines: [
+                      '{"v":1,"id":"m-sample-1","what":"Skipped a check"}',
+                      '{"v":1,"id":"m-sample-2","what":"Wrong branch"}',
+                    ],
+                    total: 2,
+                  },
+                ],
+              };
+            }
+            backup.problem = backup.lastRun.error;
+            backup.nextRunAt = new Date(
+              Date.now() + (mode === 'error' ? 25 * 60_000 : 86_400_000),
+            ).toISOString();
+            if (!backup.problem) backup.lastRun.lastReachedAt = at;
             emit('backup:changed', { running: false });
           }, 400);
           value = backup;
+          break;
+        case 'backup:confirm': {
+          const asked = backup.lastRun?.confirm;
+          if (asked?.id !== input.id)
+            fail('CONFLICT', 'This changed. Look at the last run again.');
+          const last = backup.lastRun!;
+          // The second question is the other kind, so both can be looked at.
+          if (asked!.kind === 'remove')
+            backup.lastRun = {
+              ...last,
+              error:
+                'Branch agent-ops-backup is gone from sample-owner/private-backup, but this PC backed up to it before. Nothing was pushed.',
+              confirm: {
+                id: 'b'.repeat(64),
+                kind: 'restart',
+                files: [],
+                total: 0,
+              },
+            };
+          else {
+            const { confirm: _asked, ...rest } = last;
+            void _asked;
+            backup.lastRun = {
+              ...rest,
+              error: '',
+              push: 'pushed',
+              pushMessage:
+                'Pushed to sample-owner/private-backup branch agent-ops-backup (private) as sample-owner.',
+              lastReachedAt: new Date().toISOString(),
+            };
+          }
+          backup.problem = backup.lastRun.error;
+          emit('backup:changed', { running: false });
+          value = backup;
+          break;
+        }
+        case 'backup:set-target': {
+          const repo = String(input.repo ?? '').trim();
+          backup.target = {
+            repo,
+            branch: String(input.branch ?? '').trim(),
+            defaultBranch: 'agent-ops-backup',
+            signInAs: String(input.signInAs ?? '').trim(),
+            account:
+              String(input.signInAs ?? '').trim() || repo.split('/')[0] || '',
+            suggested: '',
+            editable: true,
+          };
+          value = backup;
+          break;
+        }
+        case 'backup:sign-in':
+          value = {
+            account: 'sample-owner',
+            restored: 'sample-other',
+            message:
+              "Signed in to gh as sample-owner. gh's active account is sample-other again, as before. Click Check to see that the backup can push.",
+          };
+          break;
+        case 'backup:check':
+          value = {
+            checkedAt: new Date().toISOString(),
+            repo: backup.target.repo,
+            account: backup.target.account,
+            signedIn: mode !== 'error',
+            repoFound: mode === 'error' ? null : true,
+            private: mode === 'error' ? null : true,
+            push: mode === 'error' ? null : true,
+            message:
+              mode === 'error'
+                ? `GitHub account ${backup.target.account} is not signed in to gh. Click Sign in and sign in as ${backup.target.account}.`
+                : `Ready: ${backup.target.repo} is private and ${backup.target.account} may push to it.`,
+          };
           break;
         case 'mcp:list':
         case 'mcp:check':
@@ -1380,10 +1485,23 @@ export function sampleBackup(mode: FixtureMode = 'demo'): BackupStatus {
       daily: true,
       running: false,
       nextRunAt: '',
+      problem: '',
+      uncommitted: null,
       lastRun: null,
+      target: {
+        repo: '',
+        branch: '',
+        defaultBranch: 'agent-ops-backup',
+        signInAs: '',
+        account: '',
+        suggested: '',
+        editable: false,
+      },
     };
   const at = new Date(Date.now() - 3 * 3_600_000);
   const iso = (ms: number) => new Date(at.getTime() + ms).toISOString();
+  const notPrivate =
+    'GitHub says sample-owner/private-backup is not private. Only a private repository is pushed, so nothing was pushed.';
   return {
     available: true,
     reason: '',
@@ -1391,7 +1509,26 @@ export function sampleBackup(mode: FixtureMode = 'demo'): BackupStatus {
     botsFolder: 'C:\\Users\\sample\\.orca\\bots',
     daily: true,
     running: false,
-    nextRunAt: iso(86_400_000),
+    nextRunAt: failed
+      ? new Date(Date.now() + 25 * 60_000).toISOString()
+      : iso(86_400_000),
+    problem: failed ? notPrivate : '',
+    uncommitted: failed
+      ? null
+      : {
+          files: 3,
+          since: iso(-9 * 86_400_000),
+          overdue: true,
+          commands: [
+            "git --literal-pathspecs -C 'C:\\Sample\\private-repo\\agent-skills' add -- 'rules/new-rule.md'",
+            "git --literal-pathspecs -C 'C:\\Sample\\private-repo\\agent-skills' commit -m 'Update agent-skills' -- 'logs/mistakes/2026-12.jsonl' 'rules/new-rule.md' 'rules/sample-rule.md'",
+          ],
+          leftOut: [
+            { path: 'rules/api-notes.md', reason: 'possible secret' },
+            { path: 'settings.json', reason: 'excluded name' },
+          ],
+          leftOutTotal: 2,
+        },
     lastRun: {
       trigger: 'daily',
       startedAt: iso(0),
@@ -1404,6 +1541,7 @@ export function sampleBackup(mode: FixtureMode = 'demo'): BackupStatus {
         {
           path: 'bots/sample-developer/memory/api-notes.md',
           reason: 'possible secret',
+          keptCopy: true,
         },
         {
           path: 'bots/sample-developer/memory/.env.md',
@@ -1421,9 +1559,19 @@ export function sampleBackup(mode: FixtureMode = 'demo'): BackupStatus {
       committedFiles: failed ? 0 : 6,
       push: failed ? 'refused' : 'pushed',
       pushMessage: failed
-        ? 'GitHub says sample-owner/private-repo is PUBLIC. Only a private repository is pushed, so nothing was pushed.'
-        : 'Pushed branch main to sample-owner/private-repo (private).',
+        ? notPrivate
+        : 'Pushed to sample-owner/private-backup branch agent-ops-backup (private) as sample-owner.',
       error: '',
+      lastReachedAt: failed ? iso(-2 * 86_400_000) : iso(6_000),
+    },
+    target: {
+      repo: 'sample-owner/private-backup',
+      branch: '',
+      defaultBranch: 'agent-ops-backup',
+      signInAs: '',
+      account: 'sample-owner',
+      suggested: '',
+      editable: true,
     },
   };
 }

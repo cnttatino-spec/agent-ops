@@ -61,6 +61,10 @@ export interface RequestMap {
   'mcp:check': { id: string };
   'backup:get': D.Empty;
   'backup:run': D.Empty;
+  'backup:confirm': D.BackupConfirmRequest;
+  'backup:set-target': D.BackupTargetRequest;
+  'backup:sign-in': D.Empty;
+  'backup:check': D.Empty;
   'scorecard:get': { week?: string };
   'scorecard:approve-fix': D.ApproveFixRequest;
   'scorecard:copy-message': { id: string };
@@ -130,6 +134,10 @@ export interface ResponseMap {
   'mcp:check': D.McpResponse;
   'backup:get': D.BackupStatus;
   'backup:run': D.BackupStatus;
+  'backup:confirm': D.BackupStatus;
+  'backup:set-target': D.BackupStatus;
+  'backup:sign-in': D.BackupSignIn;
+  'backup:check': D.BackupCheck;
   'scorecard:get': D.ScorecardResponse;
   'scorecard:approve-fix': D.ScorecardFix;
   'scorecard:copy-message': { copied: true };
@@ -237,6 +245,10 @@ export interface AgentOpsBridge {
   backup: {
     get: Call<'backup:get'>;
     run: Call<'backup:run'>;
+    confirm: Call<'backup:confirm'>;
+    setTarget: Call<'backup:set-target'>;
+    signIn: Call<'backup:sign-in'>;
+    check: Call<'backup:check'>;
     onChanged: Subscribe<'backup:changed'>;
   };
   scorecard: {

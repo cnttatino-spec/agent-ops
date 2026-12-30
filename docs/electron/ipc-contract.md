@@ -959,10 +959,12 @@ Event `mcp:changed` `{ checking: boolean }` is sent when a check starts and when
 
 ### Backup (Settings > Backup)
 
-A run backs up the one private repo. It (1) copies each bot folder's `SOUL.md`, `MEMORY.md` and
-`memory/**/*.md` into `<Agent data folder>/bots/<bot folder>/memory-copy/`, (2) commits only the
-Agent data folder and (3) pushes only when `gh repo view github.com/<owner>/<name> --json isPrivate,visibility`
-says origin is PRIVATE (`GH_HOST` and `GH_REPO` are dropped from gh's environment). The rules live
+A run saves the Agent data folder and the bots' memory as one commit on a branch that holds only
+backups (`agent-ops-backup` unless `backupTarget.branch` names another) in the repository set in
+Settings > Backup. It (1) asks GitHub and reads the branch there, (2) copies each bot folder's
+`SOUL.md`, `MEMORY.md` and `memory/**/*.md` into a mirror under `<dataDir>/backup/memory/`, (3) builds
+the commit with an index and work folder of its own, with the mirror as `bots/<bot folder>/memory-copy/`,
+and (4) pushes `<commit>:refs/heads/<branch>` to the repository's https URL, never forced. The rules live
 in `src/main/modules/backup/rules.ts`: the
 allowlist above, no links or hard links followed or written, 1 MiB per file, strict UTF-8 or
 BOM-marked UTF-16. A file named `.env*`, `*.pem` (and other key files), `id_rsa`, `keys`, `credentials`,
@@ -970,49 +972,63 @@ BOM-marked UTF-16. A file named `.env*`, `*.pem` (and other key files), `id_rsa`
 `.mcp.json`, `.npmrc`, `.netrc` or a transcript is never copied or committed anywhere; only the file
 name is checked, so a skill or rule about tokens or secrets is still backed up. Bot memory (the copy
 step and `bots/*/memory-copy`) also refuses any name or folder containing credential, secret, token,
-password or keys, and under `bots/` also `webhook-calls`, `lark-inbox` and `tools`. Every
-copied or committed file is checked with the backup's secret pattern (including the Vietnamese
-`mật khẩu:` and `mk:` labels) and the mistakes module's `looksSecret`; a match of either is skipped and
+password or keys, and under `bots/` also `webhook-calls`, `lark-inbox` and `tools`. Every file is
+checked, on the bytes that are committed, with the backup's secret pattern (including the Vietnamese
+`mật khẩu:` and `mk:` labels) and `looksSecret`, both in the mistakes module (`looksLikeSecret`); a match of either is skipped and
 reported as "possible secret". JavaScript has no regex match timeout; every
 alternative is bounded per starting position and the text is at most 1 MiB. Copies whose source file
 is gone are removed.
 
 Paths come from settings, never from the window: the Agent data folder is the `agentDataDir`
 setting and must already exist; its git root must be that folder or the folder just above it. Bot
-folders are `<home>/.orca/bots` of the home folder the catalog reads. Before copying and again before
-committing, the run is refused on a detached HEAD (`symbolic-ref -q HEAD`) or while
+folders are `<home>/.orca/bots` of the home folder the catalog reads. The owner's HEAD, branches, index,
+`FETCH_HEAD` and working files are never written; only objects and the hidden
+`refs/agent-ops/backup-pushed/*` ref are added to the repository. The run is refused while
 `rebase-merge`, `rebase-apply`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` or `BISECT_LOG` exists
-(`rev-parse --git-path`), so a backup commit never lands inside the owner's rebase or merge. Git runs
-with fixed argument lists, no shell, `GIT_SAFE_CONFIG` plus `commit.gpgSign=false`,
+(`rev-parse --git-path`); a detached HEAD is fine. Git runs with fixed argument lists, no shell,
+the staging folder's own git folder and attributes (so no conversion changes a byte), `GIT_SAFE_CONFIG`
+plus `commit.gpgSign=false`, `gc.auto=0`, `http.followRedirects=false`,
 `--literal-pathspecs` and `core.hooksPath=<dataDir>/backup/no-hooks` (an empty folder made fresh for
-each run), so the repository's own hooks never run during an unattended backup; push runs with
-`GCM_INTERACTIVE=never` and `GIT_TERMINAL_PROMPT=0`. The commit is `commit --only` with a pathspec
-file listing the checked paths under the Agent data folder, so other staged work (for example
-`app/`) is never committed. Untracked files are first added with `--intent-to-add` and reset again if
-the commit fails. Writes (add, commit, reset, push) are never killed by closing or an update install;
-only their time limit stops them. A run with no change makes no commit, and pushes only when the
-branch is ahead of its upstream. `git push origin HEAD` pushes the checked-out branch, with any other
-unpushed commits on it, and runs only after the GitHub check; every push URL of origin
-(`remote get-url --push --all`, which is what `git push` uses) must be that same GitHub repository,
-otherwise the push is refused.
+each run), so the repository's own hooks never run; network calls run with `GCM_INTERACTIVE=never` and
+`GIT_TERMINAL_PROMPT=0`. Writes are never killed by closing or an update install; only their time limit
+stops them. A run with no change makes no commit.
+
+Nothing is pushed when no repository is set, when a `url.*.insteadOf` setting rewrites its address, or
+when `gh api repos/<owner>/<name>` does not say private, same name and push access. A branch that holds
+any commit that is not a backup is refused. The new commit goes on top of the branch as it is on GitHub;
+if it moves during the run, git rejects the push, nothing is overwritten and the next run builds on it.
+A run stops with `lastRun.confirm` before anything is committed when it would remove a file under
+`logs/`, `rules/` or `drafts/`, lines of a `logs/**/*.jsonl`, more than 10 other files, or any file while
+the branch's tip is not this PC's last push; and when this PC pushed before but the branch is gone. The
+ID is a hash of the question (kind, tip or ref, full file list, every lost log line). Bot memory
+counts too while the tip is not this PC's own. A file whose content the commit holds under another name is not removed.
+`uncommitted` is set when agent-skills has uncommitted changes. Its PowerShell commands name each
+safe file; what the backup refuses is in `leftOut` with the reason. `overdue` is true when safe files
+have waited over 7 days, counted from when the app first saw them or the newest commit in the folder
+(`<dataDir>/backup/uncommitted.json`).
+A run counts as done only when it pushed or found nothing new on GitHub (`lastReachedAt`); otherwise
+`BackupStatus.problem` says why.
 
 The backup is available only when main passes git and gh runners (the installed app, or development
 with `AGENT_OPS_ORCA_HOME`); the daily run is on only in the installed app: two minutes after start,
-then every 30 minutes it runs when the last run started 24 hours ago or more, or when the last run
-stopped with an error or a failed push 25 minutes ago or more. Before an update installs no new run
+then every 30 minutes it runs when the last run that reached GitHub started 24 hours ago or more, or
+when the last run did not reach GitHub and started 25 minutes ago or more. Before an update installs no new run
 starts and a running one stops after its current git step. The last run is written atomically to
 `<dataDir>/backup/last-run.json`. Tests use temp repositories, a bare remote and a fake `gh`.
 ```ts
 interface BackupSkip { path: string; reason: string } // path relative to the Agent data folder
 type BackupPushState = 'pushed' | 'refused' | 'failed' | 'nothing' | 'skipped';
-interface BackupRun { trigger: 'manual' | 'daily'; startedAt: ISOTime; finishedAt: ISOTime; bots: number; copied: number; unchanged: number; removed: number; skipped: BackupSkip[]; skippedTotal: number; commit: string; committedFiles: number; push: BackupPushState; pushMessage: string; error: string }
-interface BackupStatus { available: boolean; reason: string; folder: string; botsFolder: string; daily: boolean; running: boolean; lastRun: BackupRun | null; nextRunAt: ISOTime | '' }
+interface BackupRun { trigger: 'manual' | 'daily'; startedAt: ISOTime; finishedAt: ISOTime; bots: number; copied: number; unchanged: number; removed: number; skipped: BackupSkip[]; skippedTotal: number; commit: string; committedFiles: number; push: BackupPushState; pushMessage: string; error: string; confirm?: BackupConfirm; lastReachedAt: ISOTime | '' }
+interface BackupConfirm { id: string; kind: 'remove' | 'restart'; files: string[]; total: number; lines?: { file: string; lines: string[]; total: number }[] } // files: at most 200; lines: at most 50 per log
+interface BackupUncommitted { files: number; since: ISOTime; overdue: boolean; commands: string[]; leftOut: BackupSkip[]; leftOutTotal: number } // leftOut: at most 200
+interface BackupStatus { available: boolean; reason: string; folder: string; botsFolder: string; daily: boolean; running: boolean; lastRun: BackupRun | null; nextRunAt: ISOTime | ''; problem: string; uncommitted: BackupUncommitted | null }
 ```
 
 | Channel      | Request | Success        | Errors and rules |
 | ------------ | ------- | -------------- | ---------------- |
 | `backup:get` | `Empty` | `BackupStatus` | Read-only. |
 | `backup:run` | `Empty` | `BackupStatus` | Starts a run and returns at once with `running: true`; joins a run already going. `UNAVAILABLE` with the reason when backup is off or the Agent data folder is not set. Takes no path. |
+| `backup:confirm` | `{ id: string }` | `BackupStatus` | The owner's yes to the question that stopped the last run (`lastRun.confirm`). Starts a run that may do exactly that and stops again when it would do more. `CONFLICT` when the last run asks something else or a run is going. |
 
 Event `backup:changed` `{ running: boolean }` is sent when a run starts and when it ends.
 

@@ -48,6 +48,7 @@ import { agentMatches, agentName, participation } from './agents';
 import { TaskList, restoreListPreferences } from './views/TaskList';
 import { PlanPage } from './views/PlanPage';
 import { SettingsPage } from './settings/Settings';
+import { BackupNotice } from './settings/Backup';
 import { Setup } from './settings/Setup';
 
 function Shell() {
@@ -655,6 +656,9 @@ function Shell() {
                   Retry
                 </button>
               </section>
+            )}
+            {!location.pathname.startsWith('/settings/backup') && (
+              <BackupNotice today={location.pathname === '/'} />
             )}
             {snapshot?.crash && (
               <section className="banner warning-banner" role="status">
