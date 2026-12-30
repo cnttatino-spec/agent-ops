@@ -3,6 +3,63 @@
 Each release section becomes the GitHub release notes and the in-app update notes.
 The release workflow takes the section whose heading starts with the pushed tag.
 
+## Unreleased - Commands without the browser part, and fixes
+
+- **Commands start without the browser part.** `agent-ops.exe` is now a small
+  start file beside the program, `agent-ops-app.exe`. It runs `--report`,
+  `--mistake`, `--hook` and the other commands as plain Node, so they need no
+  temporary profile folder and answer as soon as they are done, and a link may
+  stand anywhere among the options. Everything that calls `agent-ops.exe` keeps
+  working. The program file itself still runs commands with the reused profile
+  folders of v1.4.1. Folders that earlier versions left in Temp are removed.
+- **One secret check.** The mistake and proof logs refuse exactly what the
+  backup would skip, name the refused field and say how to reword it. File
+  names, web addresses and long folder paths are no longer taken for keys.
+- **Logs.** Damaged lines are reported instead of dropped. Two different
+  mistakes of one bot and cause are no longer merged, and a mistake can be
+  withdrawn only from the bot's own folder. `--mistake --show` prints the newest
+  30 and says how many are left out (`--limit`).
+- **Scorecard and Orca.** A week is not frozen while a log or journal that
+  counts for it could not be read. Closed items that drop out of Orca's full
+  100-item list are kept for 35 days.
+- **MCP servers.** Secrets in `--flag=value`, `-e NAME=value` and header
+  arguments are found, and `.mcp.json` on a network share is never opened.
+- **Today and the window.** Today says "May be incomplete" when a source could
+  not be read. The search box keeps every typed letter with many plans.
+- **Orca plugin.** Keeps the last data while Orca does not answer, goes on past
+  a bot it cannot read, shows old open items and finds the installed app.
+
+## Unreleased - Backup branch, and bots that cannot be read
+
+- **The backup has its own branch.** Backups go to `agent-ops-backup` (or the
+  branch set in **Settings > Backup**), which holds only backup commits. Your
+  own unpushed commits no longer block it and are never pushed by it. It never
+  changes your branch, staged files or working files, and never force pushes.
+  A branch that holds anything else is refused, and so is a repository that was
+  renamed or moved. Bot memory copies are no longer written into
+  `agent-skills/bots`.
+- **It asks before it removes.** A run stops and lists the files when it would
+  take logs, scorecards, rules or drafts, lines of a log, more than 10 other
+  files, or anything another PC saved, bot memory included, off the newest
+  backup. Moved files with the same content do not count. **Remove from the
+  backup** confirms exactly that list, for a log the exact lines shown. A
+  backup branch that was deleted on GitHub is started again only after
+  **Start a new backup branch**.
+- **Links and bytes.** Files behind a folder link or junction are skipped, and
+  every file is saved byte for byte whatever the git attributes say.
+- **Commit agent-skills.** Settings > Backup shows the commands to commit what
+  waits in agent-skills. They name only safe files and list the ones left out,
+  such as a possible secret, with the reason. Today reminds you after 7 days.
+  The app never commits them.
+- **No backup repository, no backup.** The backup no longer falls back to
+  `origin`. Until a repository is set, the app says that nothing is backed up.
+- **A backup counts only when it reached GitHub.** Otherwise it is tried again
+  about every 30 minutes, and every page shows the reason and the time of the
+  last good backup.
+- **One bot cannot stop the refresh.** A bot Orca cannot read keeps its last
+  data and is marked "Out of date" in Bots and Scorecard. A bot on another
+  Orca server is marked "On another server" and left out of the counts.
+
 ## Unreleased - Skill suggestions
 
 - **Suggestions tab.** Work that came up 3 or more times in the last 30 days
@@ -29,13 +86,10 @@ The release workflow takes the section whose heading starts with the pushed tag.
 - **Settings > Backup.** Shows the last run: files copied, files skipped and
   why, the commit and whether the push worked. **Back up now** starts a run;
   the installed app also runs one once a day while it is open.
-- **What a run does.** Copies each bot's `SOUL.md`, `MEMORY.md` and
-  `memory/**` Markdown into `agent-skills/bots/<bot>/memory-copy/` (the Agent
-  data folder setting), commits that folder only, and pushes only when
-  `gh repo view` says the repository is private. It pushes the checked-out
-  branch, with any other unpushed commits on it. A public or non-GitHub
-  remote, or an origin that also pushes anywhere else, is refused. A run with
-  nothing new makes no commit.
+- **What a run does.** Saves the Agent data folder and each bot's `SOUL.md`,
+  `MEMORY.md` and `memory/**` Markdown (as `bots/<bot>/memory-copy/`), and
+  pushes only when GitHub says the repository is private. A run with nothing
+  new makes no commit.
 - **Never copied or committed.** `.env` files, key files, files named
   credentials, secrets or tokens, any `settings.json`, `.claude.json`,
   `auth.json`, `.mcp.json`, `.npmrc`, webhook calls, Lark inbox, tools and
@@ -45,13 +99,10 @@ The release workflow takes the section whose heading starts with the pushed tag.
   pattern (including `mật khẩu:` and `mk:`) and the
   mistake log's check; matches are skipped and listed. Links are never
   followed.
-- **Safe git.** Fixed git calls with the catalog's safe settings and no shell;
-  `commit --only` with a pathspec under agent-skills, so other staged work in
-  the repository (such as `app/`) is never committed. The repository's own
-  hooks do not run. Nothing is backed up on a detached HEAD or during a
-  rebase, merge, cherry-pick, revert or bisect. A commit or push is never
-  killed halfway when the app closes or installs an update. A failed run is
-  tried again about 30 minutes later.
+- **Safe git.** Fixed git calls with the catalog's safe settings and no shell.
+  The repository's own hooks do not run. Nothing is backed up during a rebase,
+  merge, cherry-pick, revert or bisect. A commit or push is never killed
+  halfway when the app closes or installs an update.
 
 ## Unreleased - Weekly scorecard, readiness and approve a fix
 
