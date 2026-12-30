@@ -21,6 +21,7 @@ import { homedir, tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { resolveDataDir } from './data-dir';
+import { claimCommandProfile } from './command-profile';
 import { systemExecutable } from './modules/platform/windows';
 import { registerApplicationIpc } from './ipc/registry';
 import { activationEvent, publishEvent } from './ipc/events';
@@ -150,11 +151,18 @@ function logBotHome(): string | undefined {
 /**
  * Command mode for agents and AI client hooks: record one report, handoff or
  * hook event and exit. It takes no single-instance lock, opens no window and
- * registers nothing, so it works while the app runs. Chromium profile folders
- * go to a temporary folder.
+ * registers nothing, so it works while the app runs. Chromium profile files go
+ * to a reusable slot folder in the temporary folder (see command-profile.ts);
+ * Chromium still writes to it while exiting, so it is never removed.
  */
 async function commandMode(flag: string): Promise<void> {
-  const profile = mkdtempSync(join(tmpdir(), 'agent-ops-report-'));
+  // No separate GPU process: it can outlive this one and keep writing to the
+  // reused profile folder. No shader disk cache either.
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('in-process-gpu');
+  app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+  // The slot stays claimed until this process ends.
+  const profile = claimCommandProfile({ tempDir: tmpdir() }).folder;
   app.setPath('appData', profile);
   app.setPath('userData', profile);
   app.setPath('sessionData', join(profile, 'chromium'));
@@ -238,11 +246,6 @@ async function commandMode(flag: string): Promise<void> {
       stderr: `Agent Ops ${label}: the Agent Ops data folder could not be found.
 `,
     };
-  }
-  try {
-    rmSync(profile, { recursive: true, force: true });
-  } catch {
-    /* A temporary folder left behind is harmless. */
   }
   const write = (stream: NodeJS.WriteStream, text: string) =>
     new Promise<void>((done) =>
@@ -784,8 +787,11 @@ async function entry(): Promise<void> {
   await launch();
 }
 void entry().catch((error: unknown) => {
+  // Command mode never opens a window or a dialog: a hook always exits 0.
   for (const [flag, label] of [
     [REPORT_FLAG, 'report'],
+    [HANDOFF_FLAG, 'handoff'],
+    [HOOK_FLAG, 'hook'],
     [MISTAKE_FLAG, 'mistake'],
     [PROOF_FLAG, 'proof'],
     [SCORECARD_FLAG, 'scorecard'],
@@ -794,7 +800,7 @@ void entry().catch((error: unknown) => {
     if (process.argv.includes(flag)) {
       process.stderr.write(
         `Agent Ops ${label}: The ${label} command could not start safely.\n`,
-        () => app.exit(1),
+        () => app.exit(flag === HOOK_FLAG ? 0 : 1),
       );
       return;
     }

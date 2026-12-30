@@ -158,6 +158,17 @@ text|json]`** for the Monday review automation. The app schedules nothing.
   that looks like a password, key or token is refused, every field is capped,
   and the same bot, item and cause within 10 minutes is logged once.
 
+## v1.4.1 - Hook calls leave no temporary folders
+
+- **No more temporary folders from hook calls.** Every `--hook`, `--report` and
+  `--handoff` call used to leave an `agent-ops-report-*` folder in the Windows
+  temporary folder (about 10,000 a day, tens of GB). Calls now reuse a small set
+  of folders, one per call running at the same moment, so nothing new is left
+  behind and calls are faster. Output and exit codes are unchanged. Folders left
+  by earlier versions are not removed by this update.
+- **Behind the scenes.** Secret scanning in the project's checks now reads only
+  changed commits with a pinned, checksum-verified Gitleaks.
+
 ## v1.4.0 - Sessions, handoffs and agent workload table
 
 - **Hand off before a clear.** Agents write a short handoff note with
