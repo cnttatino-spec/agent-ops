@@ -18,6 +18,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type { GitRunner } from '../plans/git';
 import {
   accountToken,
   backupGit,
@@ -450,6 +451,47 @@ describe('backup run', { timeout: gitTestTimeout }, () => {
       expect(saved(w).filter((f) => /crlf/i.test(f))).toEqual([
         'rules/CRLF.md',
       ]);
+    },
+  );
+
+  it.skipIf(!hasGit)(
+    "commits as the owner's git identity, and as Agent Ops when git has none",
+    async () => {
+      const w = world();
+      // A PC where git was never set up, and must not guess a name.
+      const settings = path.join(w.base, 'gitconfig');
+      put(settings, '[user]\n\tuseConfigOnly = true\n');
+      const bare: GitRunner = (dir, args, signal, env) =>
+        mapped(w)(dir, args, signal, {
+          ...env,
+          GIT_CONFIG_GLOBAL: settings,
+          GIT_CONFIG_NOSYSTEM: '1',
+        });
+      const people = () =>
+        git(w.backup, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', REF).trim();
+      expect((await service(w, { git: bare }).run('manual')).push).toBe(
+        'pushed',
+      );
+      const own = 'Backup Test <backup@example.invalid>';
+      expect(people()).toBe(`${own}|${own}`);
+      // Half an identity is none.
+      git(w.top, 'config', '--unset', 'user.email');
+      put(path.join(w.bots, 'beta', 'MEMORY.md'), 'More.\n');
+      const run = await service(w, { git: bare }).run('manual');
+      expect(run.error).toBe('');
+      expect(run.push).toBe('pushed');
+      const app = 'Agent Ops <agent-ops@localhost>';
+      expect(people()).toBe(`${app}|${app}`);
+      // A call that gave no answer is no reason to change the name.
+      put(path.join(w.bots, 'beta', 'MEMORY.md'), 'Even more.\n');
+      const before = tip(w);
+      const slow: GitRunner = (dir, args, signal, env) =>
+        args.includes('var')
+          ? Promise.reject(new Error('git did not answer'))
+          : bare(dir, args, signal, env);
+      const stopped = await service(w, { git: slow }).run('manual');
+      expect(stopped.push).not.toBe('pushed');
+      expect(tip(w)).toBe(before);
     },
   );
 

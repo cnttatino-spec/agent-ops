@@ -991,7 +991,8 @@ plus `commit.gpgSign=false`, `gc.auto=0`, `http.followRedirects=false`,
 `--literal-pathspecs` and `core.hooksPath=<dataDir>/backup/no-hooks` (an empty folder made fresh for
 each run), so the repository's own hooks never run; network calls run with `GCM_INTERACTIVE=never` and
 `GIT_TERMINAL_PROMPT=0`. Writes are never killed by closing or an update install; only their time limit
-stops them. A run with no change makes no commit.
+stops them. A run with no change makes no commit. The commit carries git's own identity, or
+`Agent Ops <agent-ops@localhost>` when git has none.
 
 Nothing is pushed when no repository is set, when a `url.*.insteadOf` setting rewrites its address, or
 when `gh api repos/<owner>/<name>` does not say private, same name and push access. A branch that holds

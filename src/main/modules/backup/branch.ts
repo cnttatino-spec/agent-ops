@@ -286,6 +286,27 @@ export function refuseRestart(
   if (ask.confirm.id !== confirmed) throw ask;
 }
 
+/**
+ * Settings for the backup commit when git knows no name and email for it: then
+ * it is made as Agent Ops instead of failing. An identity the owner set is used.
+ */
+async function identity(git: BackupGit): Promise<string[]> {
+  try {
+    await git.run(['var', 'GIT_AUTHOR_IDENT'], 10_000);
+    await git.run(['var', 'GIT_COMMITTER_IDENT'], 10_000);
+    return [];
+  } catch (e) {
+    // 128 is git's own no; a slow or stopped call says nothing about the name.
+    if ((e as { code?: unknown }).code !== 128) throw e;
+    return [
+      '-c',
+      'user.name=Agent Ops',
+      '-c',
+      'user.email=agent-ops@localhost',
+    ];
+  }
+}
+
 /** Keeps the old history of a branch that is started again, under a hidden ref. */
 export async function keepOld(git: BackupGit, last: string): Promise<void> {
   await git.write(['update-ref', `refs/agent-ops/backup-old/${last}`, last]);
@@ -673,6 +694,7 @@ export async function snapshot(
   }
   const commit = (
     await git.write([
+      ...(await identity(git)),
       'commit-tree',
       tree,
       ...(parent ? ['-p', parent] : []),

@@ -58,6 +58,7 @@ export function put(file: string, text: string | Buffer) {
   writeFileSync(file, text);
 }
 
+/** Test git calls bring their own identity: a clone or a build server has none. */
 export function git(dir: string, ...args: string[]): string {
   return execFileSync(
     'git',
@@ -68,6 +69,10 @@ export function git(dir: string, ...args: string[]): string {
       'core.autocrlf=false',
       '-c',
       'commit.gpgsign=false',
+      '-c',
+      'user.name=Backup Test',
+      '-c',
+      'user.email=backup@example.invalid',
       ...args,
     ],
     { windowsHide: true, encoding: 'utf8' },

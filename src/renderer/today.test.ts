@@ -453,7 +453,7 @@ describe('what Today does not know', () => {
     expect(botGaps([b('A')], String)).toEqual([]);
     expect(
       botGaps(
-        [b('A'), b('B', 'laptop'), b('C', '', NOW), b('D', '', '')],
+        [b('A'), b('B', 'sample-laptop'), b('C', '', NOW), b('D', '', '')],
         () => 'Yesterday 18:00',
       ),
     ).toEqual([

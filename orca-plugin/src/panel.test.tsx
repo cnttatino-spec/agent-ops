@@ -54,10 +54,10 @@ test('shows the three tabs, counts and jumps to a workspace', async () => {
 test('marks a bot that is out of date and one on another server', async () => {
   const s = sampleSnapshot()
   s.bots[0]!.unread = { checkedAt: s.checkedAt, error: 'Orca refused: locked' }
-  s.bots.push({ ...s.bots[1]!, id: 'far', name: 'Gamma', server: 'laptop', open: {}, items: [], stuck: false })
+  s.bots.push({ ...s.bots[1]!, id: 'far', name: 'Gamma', server: 'sample-laptop', open: {}, items: [], stuck: false })
   const view = await mount(panel, { host: mockHost({ requests: { 'snapshot.get': () => s } }) })
   assert.match(String(disclosure(view, 'Alpha').props.description), /^Out of date/)
-  assert.match(String(disclosure(view, 'Gamma').props.description), /^On Orca server laptop .* items not read$/)
+  assert.match(String(disclosure(view, 'Gamma').props.description), /^On Orca server sample-laptop .* items not read$/)
   await view.toggle(disclosure(view, 'Alpha'))
   assert.ok(view.find({ text: `Items from ${new Date(s.checkedAt).toLocaleString('en-GB')}. Orca refused: locked` }))
   await view.toggle(disclosure(view, 'Gamma'))

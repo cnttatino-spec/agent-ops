@@ -45,7 +45,7 @@ function orca(items: (bot: string) => string, asked: string[] = []) {
     if (args[1] === 'list')
       return JSON.stringify({ ok: true, result: { bots: [
         { id: BOT_A, name: 'Alpha' }, { id: BOT_B, name: 'Beta' },
-        { id: BOT_C, name: 'Gamma', server: { name: 'laptop', on: 'laptop' } }
+        { id: BOT_C, name: 'Gamma', server: { name: 'sample-laptop', on: 'sample-laptop' } }
       ], unreachable: [] } })
     const bot = args[args.indexOf('--bot') + 1]!
     asked.push(bot)
@@ -61,7 +61,7 @@ test('readOrca skips a bot on another server and goes on past one it cannot read
   assert.equal(r.items[BOT_B]!.length, 1)
   assert.match(r.bots[0]!.unread ?? '', /No bot named x/)
   assert.equal(r.bots[1]!.unread, undefined)
-  assert.equal(r.bots[2]!.server, 'laptop')
+  assert.equal(r.bots[2]!.server, 'sample-laptop')
   assert.equal(asked.includes(BOT_C), false)
 })
 
