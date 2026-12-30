@@ -22,6 +22,10 @@ export interface RawBot {
   name: string
   agent: string
   paused: boolean
+  /** The paired Orca server the bot lives on, '' or absent for this PC. */
+  server?: string
+  /** Why the bot's items could not be read this time. */
+  unread?: string
 }
 export interface RawItem {
   number: number
@@ -103,7 +107,7 @@ export function build(raw: Raw): Snapshot {
       const base = { bot: bot.name, number: it.number, title: it.title }
       if (it.status === 'needs_you')
         needsYou.push({ ...base, detail: row.question || 'No question given', since: atOf(it.question) || it.lastActivityAt })
-      else if (it.status === 'in_progress' && it.lastActivityAt && now - it.lastActivityAt > DAY) {
+      else if (!bot.paused && it.status === 'in_progress' && it.lastActivityAt && now - it.lastActivityAt > DAY) {
         row.stuck = true
         stuck.push({ ...base, detail: 'In progress with no activity for over 24 h', since: it.lastActivityAt })
       } else if (it.status === 'waiting') {
@@ -121,6 +125,8 @@ export function build(raw: Raw): Snapshot {
       name: bot.name,
       agent: bot.agent,
       paused: bot.paused,
+      ...(bot.server ? { server: bot.server } : {}),
+      ...(bot.unread ? { unread: { checkedAt: 0, error: bot.unread } } : {}),
       stuck: stuck.length > stuckBefore,
       open,
       items,
@@ -148,6 +154,24 @@ export function build(raw: Raw): Snapshot {
     tokens: tokens(raw),
     appPath: raw.appPath
   }
+}
+
+/** Gives each bot that could not be read this time the rows of the last snapshot, with their age. */
+export function keepUnread(next: Snapshot, last: Snapshot | null): Snapshot {
+  for (const bot of next.bots) {
+    const old = bot.unread && last?.bots.find((b) => b.id === bot.id && !b.server)
+    if (!bot.unread || !old || !last) continue
+    bot.unread.checkedAt = old.unread ? old.unread.checkedAt : last.checkedAt
+    bot.open = old.open
+    bot.items = old.items
+    bot.stuck = old.stuck
+    for (const list of ['needsYou', 'stuck'] as const) {
+      const rows = last[list].filter((r) => r.bot === old.name)
+      next[list] = [...next[list], ...rows].sort((a, b) => a.since - b.since)
+      next.counts[list] += rows.length
+    }
+  }
+  return next
 }
 
 /** Usage rows kept in the snapshot; the panel shows at most this many. */
@@ -201,6 +225,7 @@ export function fit(s: Snapshot, budget = PUSH_BUDGET, warn: (message: string) =
     t.tasks.plans = [...readOnly, ...open]
     t.tasks.counts = { ...t.tasks.counts, shown: open.length }
   }
+  // Only read-only plans are left here, so `shown` (open plans listed) is already 0.
   while (over() && t.tasks.plans.length > 0)
     t.tasks.plans = t.tasks.plans.slice(0, Math.floor(t.tasks.plans.length / 2))
   if (over()) for (const b of t.bots) b.items = b.items.slice(0, MAX_BOT_ITEMS)
@@ -214,9 +239,31 @@ export function fit(s: Snapshot, budget = PUSH_BUDGET, warn: (message: string) =
     t.stuck = t.stuck.slice(0, LAST_RESORT_ROWS)
     t.live = t.live.slice(0, LAST_RESORT_ROWS)
     t.bots = t.bots.slice(0, LAST_RESORT_BOTS).map((b) => ({ ...b, items: b.items.slice(0, 5) }))
-    if (snapshotBytes(t) > PUSH_LIMIT) warn(`Agent Ops snapshot is still ${snapshotBytes(t)} bytes, over the push limit`)
+    if (snapshotBytes(t) > PUSH_LIMIT) {
+      warn(`Agent Ops snapshot is still ${snapshotBytes(t)} bytes, over the push limit; sending the counts only`)
+      return tooLarge(t, snapshotBytes(t))
+    }
   }
   return t
+}
+
+/**
+ * The counts without the lists, with a notice: Orca drops a push over the limit, and then the panel
+ * would silently stop updating.
+ */
+function tooLarge(t: Snapshot, bytes: number): Snapshot {
+  return {
+    ...t,
+    bots: [],
+    needsYou: [],
+    stuck: [],
+    live: [],
+    tasks: { ...t.tasks, plans: [], counts: { ...t.tasks.counts, shown: 0 }, sourceProblems: t.tasks.sourceProblems?.slice(0, 5) },
+    problems: { ...t.problems, causes: t.problems.causes.slice(0, 20), recent: [], doneWithoutProof: [] },
+    usage: { ...t.usage, rows: [] },
+    tokens: { ...t.tokens, rows: [] },
+    notice: `There is too much to show here (${Math.round(bytes / 1024)} KiB), so only the counts are shown. Open Agent Ops for the lists.`
+  }
 }
 /** Monday 00:00 local time of the week holding `at`: the app's calendar-week rule. */
 export function weekStart(at: number): number {

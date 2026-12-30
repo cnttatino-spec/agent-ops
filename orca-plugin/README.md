@@ -18,7 +18,11 @@ stays the place for everything else.
   plan's workspace. Orca drops a panel push over 256 KiB, so the snapshot carries no steps: the
   panel asks the worker for them with `plan.steps` when a plan is opened, and the worker trims
   the snapshot to stay under the limit.
-- **Open Agent Ops** starts the installed program. **Status bar:** "3 need you · 1 stuck". Clicking it shows or hides the
+- **Open Agent Ops** starts the installed program from `%LOCALAPPDATA%\Programs\AgentOps`, or from an older
+  install folder, and says so in the panel when it is not there.
+- A bot Orca cannot read keeps its last data and is marked **Out of date**; a bot on another Orca server is
+  marked with the server's name. Neither stops the others.
+- **Status bar:** "3 need you · 1 stuck". Clicking it shows or hides the
   right sidebar (Orca has no way to open one plugin panel); pick the gauge tab for Agent Ops.
 
 ## What it reads, and how

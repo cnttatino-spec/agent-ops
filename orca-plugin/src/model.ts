@@ -19,6 +19,10 @@ export interface BotRow {
   name: string;
   agent: string;
   paused: boolean;
+  /** Set for a bot on a paired Orca server: its items are not read. */
+  server?: string;
+  /** Set when Orca could not read this bot: its rows are from `checkedAt`, 0 when it was never read. */
+  unread?: { checkedAt: number; error: string };
   stuck?: boolean;
   open: Record<string, number>;
   items: OpenItem[];
@@ -126,6 +130,8 @@ eedsYou and stuck are capped when a push is too big, these are not. */
   tokens: { available: boolean; total: number; sessions: number; rows: TokenRow[] };
   /** Where Agent Ops is installed, '' when it is not. */
   appPath: string;
+  /** Set when the lists were left out because the push was still too big. */
+  notice?: string;
 }
 
 export function statusText(s: Snapshot): string {

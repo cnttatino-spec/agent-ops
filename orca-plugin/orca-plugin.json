@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-ops",
   "name": "Agent Ops",
-  "version": "0.2.6",
+  "version": "0.2.8",
   "description": "A read-only Agent Ops view inside Orca: bots, problems and tasks, a status bar count, and which tools agents use.",
   "engines": {
     "orca": ">=1.4.259"

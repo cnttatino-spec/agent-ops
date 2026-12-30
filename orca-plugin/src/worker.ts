@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { statusText, type Snapshot } from './model'
-import { build, fit, planDetail, usageView, type Raw } from './worker/build'
+import { build, fit, keepUnread, planDetail, usageView, type Raw } from './worker/build'
 import {
   agentOpsExecutable,
   agentOpsPaths,
@@ -37,6 +37,8 @@ export interface Deps {
   now: () => number
   collect: (orca: OrcaWorkerApi, runner: Runner, usage: UsageStore, now: number) => Promise<Raw>
   launch: (path: string) => void | Promise<void>
+  /** The installed program, '' when there is none. */
+  findApp: () => string
   /** The source of one plan file by its snapshot key; null when it cannot be read. */
   readPlan: (key: unknown) => Promise<string | null>
 }
@@ -80,6 +82,7 @@ const defaults: Deps = {
   now: Date.now,
   collect: collectRaw,
   launch: (path) => launchDetached(path),
+  findApp: () => agentOpsExecutable(),
   readPlan: async (key) => readConfiguredPlan(await agentOpsPaths(), key)
 }
 
@@ -144,13 +147,16 @@ export function start(orca: OrcaWorkerApi, deps: Deps = defaults): () => Promise
     running ??= (async () => {
       await loaded
       const raw = await deps.collect(orca, deps.runner, usage, deps.now())
-      const built = build(raw)
-      // Orca down: keep showing the last bots with the error, like the app's stale banner.
-      if (!built.orca.ok && snapshot?.orca.ok) {
+      const built = keepUnread(build(raw), snapshot)
+      // Orca down: keep showing the last bots with the error, like the app's stale banner, for
+      // as long as it stays down. The time shown is that of the last read that worked.
+      if (!built.orca.ok && snapshot) {
         built.bots = snapshot.bots
         built.needsYou = snapshot.needsYou
         built.stuck = snapshot.stuck
         built.counts = snapshot.counts
+        built.problems.doneWithoutProof = snapshot.problems.doneWithoutProof
+        built.checkedAt = snapshot.checkedAt
       }
       // Never bigger than Orca accepts in one push: it drops a panel push over 256 KiB.
       const next = fit(built, undefined, (m) => orca.log(m))
@@ -206,8 +212,9 @@ export function start(orca: OrcaWorkerApi, deps: Deps = defaults): () => Promise
       return { opened: r.opened === true }
     }),
     orca.panels.handle('agentops.open', async () => {
-      const path = agentOpsExecutable()
-      if (!path) return { opened: false, reason: 'Agent Ops is not installed on this PC.' }
+      const path = deps.findApp()
+      if (!path)
+        return { opened: false, reason: 'Agent Ops was not found on this PC (Programs\\AgentOps). Install it, then try again.' }
       try {
         await deps.launch(path)
         return { opened: true, reason: '' }

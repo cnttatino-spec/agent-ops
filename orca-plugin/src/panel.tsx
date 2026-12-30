@@ -299,9 +299,11 @@ function BotsTab({ s }: { s: Snapshot }) {
             {s.bots.slice(botPage.start, botPage.end).map((b) => {
               const stuck = b.stuck ?? s.stuck.some((r) => r.bot === b.name)
               const statuses = Object.entries(b.open).filter(([, n]) => n > 0).map(([status]) => statusOf(status))
-              const status = stuck || statuses.includes('attention') ? 'attention'
+              const status = b.server ? undefined : b.unread || stuck || statuses.includes('attention') ? 'attention'
                 : statuses.includes('active') ? 'active' : 'fine'
-              const state = status === 'attention' ? 'Needs attention' : status === 'active' ? 'Work underway' : 'Fine'
+              const state = b.server ? `On Orca server ${b.server}`
+                : b.unread ? 'Out of date'
+                : status === 'attention' ? 'Needs attention' : status === 'active' ? 'Work underway' : 'Fine'
               const disclosure = control(`bot:${b.id}`)
               return (
                 <StatusDisclosure
@@ -313,13 +315,19 @@ function BotsTab({ s }: { s: Snapshot }) {
                     state,
                     b.agent || 'No agent',
                     b.paused ? 'paused' : '',
-                    `${Object.values(b.open).reduce((a, n) => a + n, 0)} open`,
+                    b.server ? 'items not read' : `${Object.values(b.open).reduce((a, n) => a + n, 0)} open`,
                     b.open.needs_you ? `${b.open.needs_you} need you` : ''
                   ].filter(Boolean).join(' · ')}
                 >
                   {disclosure.open && (
                     <Stack gap="sm">
-                      <KeyValue
+                      {b.unread && (
+                        <Text size="xs" muted>
+                          {`${b.unread.checkedAt ? `Items from ${new Date(b.unread.checkedAt).toLocaleString('en-GB')}.` : 'Never read.'} ${b.unread.error}`}
+                        </Text>
+                      )}
+                      {b.server && <Text size="xs" muted>This bot lives on another computer. Agent Ops reads only this PC's bots.</Text>}
+                      {!b.server && <KeyValue
                         items={[
                           { label: 'Needs you', value: b.open.needs_you ?? 0, tone: b.open.needs_you ? 'accent' : undefined },
                           { label: 'In progress', value: b.open.in_progress ?? 0 },
@@ -327,7 +335,7 @@ function BotsTab({ s }: { s: Snapshot }) {
                           { label: 'Planned', value: b.open.planned ?? 0 },
                           { label: 'Readiness', value: b.readiness }
                         ]}
-                      />
+                      />}
                       {b.items.length ? (
                         <ItemTable label={`${b.name} open items`} rows={b.items.slice(0, 15).map((i) => {
                           const itemStuck = i.stuck ?? s.stuck.some((r) => r.bot === b.name && r.number === i.number)
@@ -338,7 +346,7 @@ function BotsTab({ s }: { s: Snapshot }) {
                             status: statusOf(itemStuck ? 'stuck' : i.status)
                           }
                         })} />
-                      ) : (
+                      ) : !b.server && (
                         <Text muted size="sm">No open items.</Text>
                       )}
                     </Stack>
@@ -642,6 +650,7 @@ export default function Panel() {
         </Callout>
       )}
       {note && <Callout tone="warning">{note}</Callout>}
+      {s?.notice && <Callout tone="warning">{s.notice}</Callout>}
       {s && !s.orca.ok && (
         <Callout tone="warning" title="Orca did not answer">
           Showing the last data Agent Ops read. {s.orca.error}

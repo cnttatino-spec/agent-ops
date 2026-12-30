@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { isClosedPlan } from './worker/build'
-import { readPlanByKey, readPlans } from './worker/collect'
+import { agentOpsExecutable, readOrca, readPlanByKey, readPlans } from './worker/collect'
+import { BOT_A, BOT_B } from './fixtures'
 
 function folder(): { root: string; outside: string; done: () => void } {
   const base = mkdtempSync(join(tmpdir(), 'agent-ops-plugin-'))
@@ -25,6 +26,70 @@ function plan(dir: string, name: string, text = '# P\nStatus: Doing\n\n- [todo] 
 
 /** A junction on Windows (no privilege needed), a directory symlink elsewhere. */
 const link = (target: string, path: string): void => symlinkSync(target, path, 'junction')
+
+test('finds Agent Ops where the installer puts it, then in the older folders', () => {
+  const at = (...parts: string[]) => join('L', 'Programs', ...parts)
+  const real = at('AgentOps', 'agent-ops.exe')
+  const old = at('agent-ops', 'agent-ops.exe')
+  assert.equal(agentOpsExecutable('L', (p) => p === real), real)
+  assert.equal(agentOpsExecutable('L', () => true), real)
+  for (const path of [old, at('Agent Ops', 'agent-ops.exe'), at('Agent Ops', 'Agent Ops.exe')])
+    assert.equal(agentOpsExecutable('L', (p) => p === path), path)
+  assert.equal(agentOpsExecutable('L', () => false), '')
+})
+
+const BOT_C = '33333333-3333-4333-8333-333333333333'
+/** An orca that lists two bots of this PC and one of a paired server; `items` answers for each bot. */
+function orca(items: (bot: string) => string, asked: string[] = []) {
+  return async (args: readonly string[]) => {
+    if (args[1] === 'list')
+      return JSON.stringify({ ok: true, result: { bots: [
+        { id: BOT_A, name: 'Alpha' }, { id: BOT_B, name: 'Beta' },
+        { id: BOT_C, name: 'Gamma', server: { name: 'laptop', on: 'laptop' } }
+      ], unreachable: [] } })
+    const bot = args[args.indexOf('--bot') + 1]!
+    asked.push(bot)
+    return items(bot)
+  }
+}
+const ONE = JSON.stringify({ ok: true, result: { items: [{ number: 1, title: 'One', status: 'planned' }] } })
+
+test('readOrca skips a bot on another server and goes on past one it cannot read', async () => {
+  const asked: string[] = []
+  const r = await readOrca(orca((bot) => (bot === BOT_A ? JSON.stringify({ ok: false, error: { message: 'No bot named x' } }) : ONE), asked))
+  assert.equal(r.ok, true)
+  assert.equal(r.items[BOT_B]!.length, 1)
+  assert.match(r.bots[0]!.unread ?? '', /No bot named x/)
+  assert.equal(r.bots[1]!.unread, undefined)
+  assert.equal(r.bots[2]!.server, 'laptop')
+  assert.equal(asked.includes(BOT_C), false)
+})
+
+test('readOrca asks for the open items when the newest 100 leave some out', async () => {
+  const newest = Array.from({ length: 100 }, (_, i) => ({ number: 200 - i, title: `Done ${i}`, status: 'done' }))
+  const old = { number: 7, title: 'Old question', status: 'needs_you', question: 'Still open?' }
+  const answer = (items: unknown[], open: number) => JSON.stringify({ ok: true, result: { items, counts: { done: 100, needs_you: open } } })
+  const calls: string[][] = []
+  const run = (open: number) => async (args: readonly string[]) => {
+    if (args[1] === 'list') return JSON.stringify({ ok: true, result: { bots: [{ id: BOT_A, name: 'Alpha' }] } })
+    calls.push([...args])
+    return answer(args.includes('--all') ? newest : [old], open)
+  }
+  const r = await readOrca(run(1))
+  assert.equal(r.items[BOT_A]!.length, 101)
+  assert.equal(r.items[BOT_A]!.at(-1)!.number, 7)
+  assert.equal(calls.length, 2)
+  // Nothing is missing: no second call.
+  calls.length = 0
+  await readOrca(run(0))
+  assert.equal(calls.length, 1)
+})
+
+test('readOrca says Orca is down when no bot gets an answer', async () => {
+  const r = await readOrca(orca(() => { throw new Error('Orca did not answer.') }))
+  assert.equal(r.ok, false)
+  assert.equal(r.error, 'Orca did not answer.')
+})
 
 test('readPlans lists plan files, skips readme, hidden and archive folders, and links', async () => {
   const f = folder()

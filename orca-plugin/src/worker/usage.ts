@@ -57,13 +57,13 @@ export function record(store: UsageStore, tool: string, input: unknown, agent: s
   const who = typeof agent === 'string' && NAME.test(agent) ? agent : 'unknown'
   let row = store.rows.find((r) => r.name === hit.name && r.kind === hit.kind)
   if (!row) {
+    // A full table drops its least used, oldest row, so a new name is always counted.
+    if (store.rows.length >= MAX_ROWS) {
+      store.rows.sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
+      store.rows.length = MAX_ROWS - 1
+    }
     row = { name: hit.name, kind: hit.kind, count: 0, agents: [], lastAt: 0 }
     store.rows.push(row)
-    if (store.rows.length > MAX_ROWS) {
-      store.rows.sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
-      store.rows.length = MAX_ROWS
-      if (!store.rows.includes(row)) return false
-    }
   }
   row.count += 1
   row.lastAt = now

@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
-import type { RawBot, RawItem, RawSession, RawWorkspace } from './build'
+import { CLOSED, type RawBot, type RawItem, type RawSession, type RawWorkspace } from './build'
 
 export const CLI_TIMEOUT_MS = 10_000
 export const CLI_MAX_BUFFER = 8 * 1024 * 1024
@@ -28,9 +28,10 @@ export function orcaExecutable(lad = localAppData()): string {
   return join(lad, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
 }
 
-/** Installed Agent Ops, per-user install first; '' when not installed. */
+/** Installed Agent Ops: the installer's folder first, then those of older versions; '' when not installed. */
 export function agentOpsExecutable(lad = localAppData(), exists = existsSync): string {
   const candidates = [
+    join(lad, 'Programs', 'AgentOps', 'agent-ops.exe'),
     join(lad, 'Programs', 'agent-ops', 'agent-ops.exe'),
     join(lad, 'Programs', 'Agent Ops', 'agent-ops.exe'),
     join(lad, 'Programs', 'Agent Ops', 'Agent Ops.exe')
@@ -68,7 +69,7 @@ async function runTwice(run: Runner, args: string[]): Promise<string> {
 async function call(run: Runner, args: string[]): Promise<Record<string, unknown>> {
   const parsed = JSON.parse(await runTwice(run, args)) as { ok?: boolean; result?: unknown; error?: { message?: string } }
   if (!parsed || parsed.ok === false || !parsed.result || typeof parsed.result !== 'object')
-    throw new Error(parsed?.error?.message ? `Orca refused: ${String(parsed.error.message).slice(0, 200)}` : 'Orca gave no result.')
+    throw new Refused(parsed?.error?.message ? `Orca refused: ${String(parsed.error.message).slice(0, 200)}` : 'Orca gave no result.')
   return parsed.result as Record<string, unknown>
 }
 
@@ -87,32 +88,70 @@ const narrow = (v: unknown): unknown => {
   return text ? { text: text.slice(0, 500), at: time(o.at) } : null
 }
 
+/** A paired server's name from `{ name, on }` or plain text; '' for this PC. */
+const serverName = (v: unknown): string =>
+  v && typeof v === 'object' ? str((v as Record<string, unknown>).name) || 'another Orca server' : str(v)
+
+/**
+ * A bot's items as Orca gives them: the 100 that changed last. When Orca counts more open ones than are in that
+ * list, the open ones are asked for too, like the app does, so an old open question does not drop out.
+ */
+async function listItems(run: Runner, bot: string): Promise<Record<string, unknown>[]> {
+  const read = async (...which: string[]) => {
+    const r = await call(run, ['bot', 'item', 'list', '--bot', bot, ...which, '--limit', '100', '--json'])
+    const items = (Array.isArray(r.items) ? r.items : []).filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+    return { items, counts: r.counts && typeof r.counts === 'object' ? (r.counts as Record<string, unknown>) : {} }
+  }
+  const isOpen = (status: string) => !CLOSED.includes(status)
+  const { items, counts } = await read('--all')
+  const open = Object.entries(counts).reduce((sum, [status, n]) => sum + (isOpen(status) && typeof n === 'number' ? n : 0), 0)
+  if (open <= items.filter((x) => isOpen(str(x.status))).length) return items
+  const seen = new Set(items.map((x) => x.number))
+  return [...items, ...(await read()).items.filter((x) => !seen.has(x.number))]
+}
+
+/** Orca answered with a refusal, so Orca itself is running. */
+class Refused extends Error {}
+
+/**
+ * This PC's bots and their items. A bot that cannot be read is marked `unread` and the others go on; a bot on
+ * a paired server is listed without items, because this Orca does not know them.
+ */
 export async function readOrca(run: Runner): Promise<{ ok: boolean; error: string; bots: RawBot[]; items: Record<string, RawItem[]> }> {
   try {
     const list = await call(run, ['bot', 'list', '--json'])
     const bots: RawBot[] = (Array.isArray(list.bots) ? list.bots : [])
       .filter((b): b is Record<string, unknown> => !!b && typeof b === 'object' && UUID.test(str((b as Record<string, unknown>).id)))
-      .map((b) => ({ id: str(b.id), name: str(b.name) || 'Unnamed bot', agent: str(b.agent), paused: b.paused === true }))
+      .map((b) => ({ id: str(b.id), name: str(b.name) || 'Unnamed bot', agent: str(b.agent), paused: b.paused === true, server: serverName(b.server) }))
     const items: Record<string, RawItem[]> = {}
+    const local = bots.filter((b) => !b.server)
+    let silent = 0
     // Two calls at a time, like the app's reader.
-    for (let i = 0; i < bots.length; i += 2) {
+    for (let i = 0; i < local.length; i += 2) {
       await Promise.all(
-        bots.slice(i, i + 2).map(async (bot) => {
-          const r = await call(run, ['bot', 'item', 'list', '--bot', bot.id, '--all', '--limit', '100', '--json'])
-          items[bot.id] = (Array.isArray(r.items) ? r.items : [])
-            .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
-            .map((x) => ({
-              number: typeof x.number === 'number' ? x.number : 0,
-              title: str(x.title).slice(0, 300),
-              status: str(x.status),
-              question: narrow(x.question),
-              wait: narrow(x.wait),
-              lastActivityAt: time(x.lastActivityAt) || time(x.updatedAt),
-              closedAt: time(x.closedAt)
-            }))
+        local.slice(i, i + 2).map(async (bot) => {
+          let list: Record<string, unknown>[]
+          try {
+            list = await listItems(run, bot.id)
+          } catch (e) {
+            if (!(e instanceof Refused)) silent += 1
+            bot.unread = e instanceof Error ? e.message : 'Orca could not read this bot.'
+            return
+          }
+          items[bot.id] = list.map((x) => ({
+            number: typeof x.number === 'number' ? x.number : 0,
+            title: str(x.title).slice(0, 300),
+            status: str(x.status),
+            question: narrow(x.question),
+            wait: narrow(x.wait),
+            lastActivityAt: time(x.lastActivityAt) || time(x.updatedAt),
+            closedAt: time(x.closedAt)
+          }))
         })
       )
     }
+    // No answer for any bot: Orca itself went away after the list.
+    if (local.length && silent === local.length) throw new Error(local[0]!.unread)
     return { ok: true, error: '', bots, items }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'Orca could not be read.', bots: [], items: {} }

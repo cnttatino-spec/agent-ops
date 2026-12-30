@@ -1,12 +1,12 @@
 // Runs the worker over a mock host with injected inputs: no real Orca, files or Agent Ops data.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { BOT_B, NOW, sampleRaw } from './fixtures'
+import { BOT_A, BOT_B, NOW, sampleRaw } from './fixtures'
 import { statusText } from './model'
 import { REFRESH_THROTTLE_MS, start, USAGE_KEY, type Deps } from './worker'
-import { build, fit, LAST_RESORT_ROWS, MAX_PLANS, MAX_STEPS, planDetail, PUSH_LIMIT, snapshotBytes } from './worker/build'
+import { build, fit, keepUnread, LAST_RESORT_ROWS, MAX_PLANS, MAX_STEPS, planDetail, PUSH_LIMIT, snapshotBytes } from './worker/build'
 import { parsePlan } from './worker/plans'
-import { classify, emptyUsage, record } from './worker/usage'
+import { classify, emptyUsage, MAX_ROWS, record } from './worker/usage'
 
 function fakeModule(deps: Partial<Deps> = {}) {
   let stop: (() => Promise<void>) | null = null
@@ -20,6 +20,7 @@ function fakeModule(deps: Partial<Deps> = {}) {
     launch: (p) => {
       launched.push(p)
     },
+    findApp: () => 'C:\\Programs\\AgentOps\\agent-ops.exe',
     readPlan: async (key) => {
       const p = sampleRaw().tasks.plans.find((x) => `${x.workspace}/${x.name}` === key)
       return p ? p.source : null
@@ -48,6 +49,10 @@ test('builds needs-you, stuck and bots from Orca items', () => {
   const alpha = s.bots[0]!
   assert.equal(alpha.items.length, 2)
   assert.equal(alpha.items[0]!.status, 'needs_you')
+  // A paused bot is quiet on purpose.
+  const paused = sampleRaw()
+  paused.orca.bots[0]!.paused = true
+  assert.deepEqual(build(paused).stuck.map((r) => r.number), [201])
   assert.equal(statusText(s), '1 need you · 2 stuck')
 })
 
@@ -78,6 +83,34 @@ test('a failed launch is reported, not thrown', async () => {
   const r = await worker.request('agentops.open')
   assert.equal(r.opened, false)
   await worker.deactivate()
+})
+
+test('says so when Agent Ops is not found, and starts nothing', async () => {
+  const { module, launched } = fakeModule({ findApp: () => '' })
+  const worker = await mountWorker(module, { host: mockHost({ results: { 'statusBar.update': { ok: true } } }) })
+  const r = await worker.request('agentops.open')
+  assert.equal(r.opened, false)
+  assert.match(r.reason, /not found on this PC/)
+  assert.deepEqual(launched, [])
+  await worker.deactivate()
+})
+
+test('a bot that cannot be read keeps its last rows, with their age', () => {
+  const last = build(sampleRaw())
+  const raw = sampleRaw(NOW + 60_000)
+  raw.orca.bots[0]!.unread = 'Orca refused: locked'
+  delete raw.orca.items[BOT_A]
+  const next = keepUnread(build(raw), last)
+  const alpha = next.bots.find((b) => b.id === BOT_A)!
+  assert.deepEqual(alpha.unread, { checkedAt: NOW, error: 'Orca refused: locked' })
+  assert.equal(alpha.items.length, 2)
+  assert.deepEqual(next.counts, last.counts)
+  // Still unread: the age stays that of the last good read.
+  const again = keepUnread(build(raw), next)
+  assert.equal(again.bots.find((b) => b.id === BOT_A)!.unread!.checkedAt, NOW)
+  assert.deepEqual(again.counts, last.counts)
+  // With nothing to keep, the bot is shown without rows.
+  assert.equal(keepUnread(build(raw), null).bots.find((b) => b.id === BOT_A)!.unread!.checkedAt, 0)
 })
 
 test('shows nothing for done-without-proof when there is no proof log', () => {
@@ -177,10 +210,10 @@ test('plan.steps reads a listed plan and refuses any other key', async () => {
 test('fit caps needs-you, stuck, live and bots as a last resort and warns', () => {
   const s = build(sampleRaw())
   const row = s.needsYou[0]!
-  s.needsYou = Array.from({ length: 400 }, (_, i) => ({ ...row, number: i, detail: 'x'.repeat(2000) }))
+  s.needsYou = Array.from({ length: 400 }, (_, i) => ({ ...row, number: i, detail: 'x'.repeat(500) }))
   s.stuck = s.needsYou.slice()
   s.counts = { needsYou: s.needsYou.length, stuck: s.stuck.length }
-  s.live = Array.from({ length: 400 }, (_, i) => ({ id: `w${i}`, name: 'y'.repeat(2000), state: 'working', lastActivityAt: 0 }))
+  s.live = Array.from({ length: 400 }, (_, i) => ({ id: `w${i}`, name: 'y'.repeat(500), state: 'working', lastActivityAt: 0 }))
   const warnings: string[] = []
   const t = fit(s, 50_000, (m) => warnings.push(m))
   assert.equal(t.needsYou.length, LAST_RESORT_ROWS)
@@ -197,12 +230,40 @@ test('fit caps needs-you, stuck, live and bots as a last resort and warns', () =
   fit(build(sampleRaw()), 50_000, (m) => quiet.push(m))
   assert.deepEqual(quiet, [])
 })
+test('fit sends only the counts, with a notice, when the last resort is still over the push limit', () => {
+  const s = build(sampleRaw())
+  const row = s.needsYou[0]!
+  s.needsYou = Array.from({ length: 400 }, (_, i) => ({ ...row, number: i, detail: 'x'.repeat(20_000) }))
+  s.counts = { needsYou: 400, stuck: 0 }
+  const warnings: string[] = []
+  const t = fit(s, 50_000, (m) => warnings.push(m))
+  assert.ok(snapshotBytes(t) < PUSH_LIMIT, `snapshot is ${snapshotBytes(t)} bytes`)
+  assert.deepEqual(t.needsYou, [])
+  assert.deepEqual(t.counts, { needsYou: 400, stuck: 0 })
+  assert.match(t.notice ?? '', /only the counts are shown/)
+  assert.ok(warnings.some((w) => /over the push limit/.test(w)))
+  assert.equal(build(sampleRaw()).notice, undefined)
+})
+
 test('sums tokens per workspace and lists live workspaces', () => {
   const s = build(sampleRaw())
   assert.equal(s.tokens.total, 159_000)
   assert.equal(s.tokens.rows[0]!.workspace, 'demo-app')
   assert.equal(s.tokens.rows[0]!.tokens, 150_000)
   assert.deepEqual(s.live.map((w) => w.id), ['ws-2', 'ws-1'])
+})
+
+test('still counts a new tool when the usage table is full', () => {
+  const u = emptyUsage(NOW)
+  for (let i = 0; i < MAX_ROWS; i++) assert.equal(record(u, `tool_${i}`, {}, 'claude', NOW + i), true)
+  record(u, 'tool_7', {}, 'claude', NOW)
+  assert.equal(record(u, 'brand_new_skill_tool', {}, 'claude', NOW + 9999), true)
+  assert.equal(u.rows.length, MAX_ROWS)
+  const added = u.rows.find((r) => r.name === 'brand_new_skill_tool')
+  assert.equal(added?.count, 1)
+  // The least used, oldest row made room; the one used twice stays.
+  assert.equal(u.rows.some((r) => r.name === 'tool_0'), false)
+  assert.equal(u.rows.find((r) => r.name === 'tool_7')?.count, 2)
 })
 
 test('keeps only tool names, never input or output', () => {
@@ -250,8 +311,8 @@ test('answers the panel, updates the status bar and records tool calls', async (
   assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
 
   const opened = await worker.request('agentops.open')
-  assert.equal(typeof opened.opened, 'boolean')
-  if (!opened.opened) assert.deepEqual(launched, [])
+  assert.equal(opened.opened, true)
+  assert.deepEqual(launched, ['C:\\Programs\\AgentOps\\agent-ops.exe'])
 
   await worker.deactivate()
   const stored = JSON.stringify(host.data().storage[USAGE_KEY])
@@ -304,5 +365,15 @@ test('keeps the last bots when Orca stops answering', async () => {
   assert.equal(stale.orca.ok, false)
   assert.equal(stale.bots.length, 2)
   assert.equal(stale.needsYou.length, 1)
+  // The second read without an answer must not turn into "Nothing needs you".
+  clock += REFRESH_THROTTLE_MS + 1
+  const later = await worker.request('snapshot.refresh')
+  assert.equal(calls, 3)
+  assert.equal(later.orca.ok, false)
+  assert.equal(later.bots.length, 2)
+  assert.equal(later.needsYou.length, 1)
+  assert.deepEqual(later.problems.doneWithoutProof, stale.problems.doneWithoutProof)
+  assert.equal(later.problems.doneWithoutProof.length, 1)
+  assert.equal(later.checkedAt, stale.checkedAt)
   await worker.deactivate()
 })
