@@ -6,6 +6,7 @@ import type {
   BotDetail,
   BotItem,
   BotItemLink,
+  BotReadState,
   BotSkill,
   BotSummary,
   BotsResponse,
@@ -51,6 +52,19 @@ async function folders(ctx: ReadContext): Promise<Folder[]> {
   return out;
 }
 
+/** Where a bot's data comes from: another server, or an older read. */
+export function readState(
+  cache: Pick<OrcaCache, 'bots' | 'unread'>,
+  id: string,
+): BotReadState {
+  const key = id.toLowerCase();
+  const bot = cache.bots.find((b) => b.id.toLowerCase() === key);
+  return {
+    server: bot?.server ?? '',
+    unread: (bot && cache.unread[bot.id]) || null,
+  };
+}
+
 export function isOpen(status: string): boolean {
   return !CLOSED_STATUSES.includes(status);
 }
@@ -77,7 +91,11 @@ async function summary(
       if (newestJournal) break;
     }
   return {
-    ...base,
+    id: base.id,
+    name: base.name,
+    agent: base.agent,
+    paused: base.paused,
+    ...readState(ctx.cache, base.id),
     folder: folder?.folder ?? '',
     openItems,
     newestJournal,

@@ -1657,6 +1657,26 @@ button.task-count:focus-visible,
   border-color: var(--warning-text);
   color: var(--warning-text);
 }
+.bot-read-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  font-weight: 400;
+  white-space: normal;
+}
+.bot-read-note small {
+  color: var(--muted-fg);
+  overflow-wrap: anywhere;
+}
+.bot-read-note .pill {
+  white-space: normal;
+}
+.bot-unread {
+  border-color: var(--warning-text);
+  color: var(--warning-text);
+}
 .bot-paused {
   opacity: 0.72;
 }

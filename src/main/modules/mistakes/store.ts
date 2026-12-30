@@ -254,10 +254,51 @@ export async function listFolder(dir: string): Promise<string[]> {
   }
 }
 
+/**
+ * A problem while reading a log, with the latest time the records it left out
+ * could have been written: a bad line's own time when it can still be read,
+ * else the end of its monthly file (writers append each record to the file of
+ * its own month), or Infinity when even the month is not known.
+ */
+export interface LogDamage {
+  problem: string;
+  latest: number;
+}
+
 export interface ReadResult<T> {
   records: T[];
   /** Plain sentences about files that could not be read. */
   problems: string[];
+  /** The same problems, each with the latest time it may hide records from. */
+  damage: LogDamage[];
+}
+
+/** The start of the next UTC month after a YYYY-MM file name. */
+function monthEnd(name: string): number {
+  const year = Number(name.slice(0, 4));
+  const month = Number(name.slice(5, 7));
+  return Date.UTC(year, month, 1);
+}
+
+const AT_FIELD =
+  /"at"\s*:\s*"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)"/;
+
+/**
+ * lineTime returns the time a bad line was written when it still shows its own
+ * ISO "at" inside its file's month, else null. Records put "at" near the start,
+ * so a line cut by a crash usually still has it.
+ */
+function lineTime(line: string, name: string): number | null {
+  const found = AT_FIELD.exec(line);
+  if (!found) return null;
+  const at = Date.parse(found[1]!);
+  const end = monthEnd(name);
+  const start = Date.UTC(
+    Number(name.slice(0, 4)),
+    Number(name.slice(5, 7)) - 1,
+    1,
+  );
+  return Number.isFinite(at) && at >= start && at < end ? at : null;
 }
 
 /**
@@ -269,19 +310,23 @@ export async function readRecords<T>(
   check: (v: unknown) => v is T,
   months = MAX_MONTHS,
 ): Promise<ReadResult<T>> {
-  const problems: string[] = [];
+  const damage: LogDamage[] = [];
+  const problem = (text: string, latest: number) =>
+    damage.push({ problem: text, latest });
+  const result = (records: T[]): ReadResult<T> => ({
+    records,
+    problems: damage.map((d) => d.problem),
+    damage,
+  });
   let names: string[];
   try {
     await plainFolder(dir);
     names = await fs.readdir(dir);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR')
-      return { records: [], problems };
-    return {
-      records: [],
-      problems: [`The log folder ${dir} could not be read.`],
-    };
+    if (code === 'ENOENT' || code === 'ENOTDIR') return result([]);
+    problem(`The log folder ${dir} could not be read.`, Infinity);
+    return result([]);
   }
   const files = names
     .filter((n) => /^\d{4}-\d{2}\.jsonl$/.test(n))
@@ -290,32 +335,51 @@ export async function readRecords<T>(
   const records: T[] = [];
   for (const name of files) {
     const file = path.join(dir, name);
+    const end = monthEnd(name);
     try {
       const info = await fs.lstat(file);
       if (!info.isFile() || info.isSymbolicLink()) {
-        problems.push(`${name} is not a regular file and was skipped.`);
+        problem(`${name} is not a regular file and was skipped.`, end);
         continue;
       }
       if (info.size > MAX_MONTH_FILE_BYTES + MAX_LINE_BYTES) {
-        problems.push(`${name} is too large and was skipped.`);
+        problem(`${name} is too large and was skipped.`, end);
         continue;
       }
       let text = await fs.readFile(file, 'utf8');
       if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+      // A cut, foreign or invalid line is skipped, and the owner is told.
+      // Each bad line is dated by its own "at" when it still shows one.
+      let bad = 0;
+      let latest = -Infinity;
+      const skip = (line: string) => {
+        bad++;
+        latest = Math.max(latest, lineTime(line, name) ?? end);
+      };
       for (const line of text.split('\n')) {
-        if (!line.trim() || Buffer.byteLength(line) > MAX_LINE_BYTES) continue;
+        if (!line.trim()) continue;
+        if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
+          skip(line.slice(0, 512));
+          continue;
+        }
         try {
           const value: unknown = JSON.parse(line);
           if (check(value)) records.push(value);
+          else skip(line);
         } catch {
-          /* A cut or foreign line is skipped. */
+          skip(line);
         }
       }
+      if (bad)
+        problem(
+          `${bad} ${bad === 1 ? 'line' : 'lines'} in ${name} could not be read and ${bad === 1 ? 'was' : 'were'} left out.`,
+          latest,
+        );
     } catch {
-      problems.push(`${name} could not be read.`);
+      problem(`${name} could not be read.`, end);
     }
   }
-  return { records, problems };
+  return result(records);
 }
 
 /** The newest change time of the monthly files, or 0; used to notice new records. */

@@ -18,6 +18,7 @@ import {
 import { Modal } from '../components/ui';
 import { whenLabel } from '../model';
 import { useLedger } from '../store';
+import { BotReadNote } from './Bots';
 
 const message = (e: unknown, fallback: string) =>
   e instanceof Error ? e.message : fallback;
@@ -127,8 +128,9 @@ function BotRow({ row }: { row: ScorecardRow }) {
           )}
           {!row.inOrca && <small className="muted"> not in Orca</small>}
         </span>
-        <Badge row={row} />
-        {row.readiness.state === 'stabilize' && (
+        <BotReadNote bot={row} counts />
+        {!row.server && <Badge row={row} />}
+        {!row.server && row.readiness.state === 'stabilize' && (
           <small className="readiness-reason">
             {row.readiness.reasons[0]}
             {row.readiness.reasons.length > 1 &&
@@ -504,12 +506,14 @@ export function Scorecard() {
   };
   const now = data?.generatedAt ?? new Date().toISOString();
   const rows = data?.rows ?? [];
+  // Bots on other servers have no task numbers here, so no readiness.
+  const counted = rows.filter((r) => !r.server);
   const done = sum(rows, (m) => m.done);
   const stats: [string, string, string][] = data
     ? [
         [
           'Ready for more',
-          `${rows.filter((r) => r.readiness.state === 'ready').length} of ${rows.length}`,
+          `${counted.filter((r) => r.readiness.state === 'ready').length} of ${counted.length}`,
           `Over ${data.readinessWeeks.join(' and ')}`,
         ],
         [

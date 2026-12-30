@@ -599,8 +599,18 @@ export interface BotJournalEntry {
   status: string;
   title: string;
 }
+/** Whether a bot's items are as fresh as the last Orca read. */
+export interface BotReadState {
+  /** The paired Orca server the bot lives on, whose items are not read; '' for this PC. */
+  server: string;
+  /**
+   * Set when the last read could not get this bot: its data is from
+   * `checkedAt` ('' when it was never read), and `error` says why.
+   */
+  unread: { checkedAt: ISOTime | ''; error: string } | null;
+}
 /** A live bot as the Bots tab shows it. */
-export interface BotSummary {
+export interface BotSummary extends BotReadState {
   /** The Orca bot UUID, which is also `id` in its bot.json. */
   id: string;
   name: string;
@@ -1121,7 +1131,7 @@ export interface Readiness {
   /** The 2 finished weeks it looks at. */
   weeks: string[];
 }
-export interface ScorecardRow {
+export interface ScorecardRow extends BotReadState {
   bot: LogBot;
   /** False for a bot that only appears in the logs. */
   inOrca: boolean;

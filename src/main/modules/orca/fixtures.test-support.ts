@@ -129,7 +129,16 @@ export function sampleItems(botId: string) {
 
 /** A fake orca.exe that answers the fixed read verbs and records every call. */
 export function fakeOrca(
-  options: { down?: () => boolean; delay?: number } = {},
+  options: {
+    down?: () => boolean;
+    delay?: number;
+    /** Extra entries of `orca bot list`, such as bots of a paired server. */
+    bots?: () => Record<string, unknown>[];
+    /** Paired servers that did not answer. */
+    unreachable?: () => { name: string }[];
+    /** How Orca fails for one bot's items: a refusal text or an exception. */
+    failItems?: (bot: string) => string | Error | undefined;
+  } = {},
 ) {
   const calls: string[][] = [];
   let running = 0;
@@ -149,10 +158,19 @@ export function fakeOrca(
         bots: [
           { id: ALPHA, name: 'Sample Alpha', agent: 'claude', paused: false },
           { id: BETA, name: 'Sample Beta', agent: 'codex', paused: true },
+          ...(options.bots?.() ?? []),
         ],
+        unreachable: options.unreachable?.() ?? [],
       });
     if (a === 'bot' && b === 'item' && c === 'list') {
       const bot = args[args.indexOf('--bot') + 1]!;
+      const fail = options.failItems?.(bot);
+      if (fail instanceof Error) throw fail;
+      if (fail)
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'x', message: fail },
+        });
       const items = sampleItems(bot);
       return envelope({
         items: args.includes('--all')

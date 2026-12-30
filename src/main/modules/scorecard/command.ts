@@ -105,7 +105,7 @@ export function scorecardText(s: ScorecardResponse): string {
   for (const r of s.rows) {
     const name = r.bot.name || r.bot.id || 'Unknown bot';
     lines.push(
-      `${name}${r.inOrca ? '' : ' (not in Orca)'}: ${r.readiness.state === 'ready' ? 'Ready for more' : `Stabilize first. ${r.readiness.reasons.join(' ')}`}`,
+      `${name}${r.inOrca ? '' : ' (not in Orca)'}: ${r.server ? `On another Orca server (${r.server}), so its tasks are not counted.` : r.readiness.state === 'ready' ? 'Ready for more' : `Stabilize first. ${r.readiness.reasons.join(' ')}`}`,
       ...botLines(r.week, r.previous),
       '',
     );

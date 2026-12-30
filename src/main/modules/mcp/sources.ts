@@ -16,6 +16,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { McpScope, McpTransport } from '../../../shared/contracts';
+import { isNetworkOrDevicePath } from '../../lib/safe-io/paths';
 import { GIT_SAFE_CONFIG } from '../catalog/git';
 import { defaultGit, runGit, type GitRunner } from '../plans/git';
 import { JsonError, NarrowJson, type JsonPath, type JsonPolicy } from './json';
@@ -346,6 +347,9 @@ interface ClaudeHome {
 }
 
 export async function readConfigs(input: ReadInput): Promise<ConfigRead> {
+  // Git answers are kept for one read only: a timeout, a later `git add` or a
+  // new repository is seen on the next refresh.
+  clearGitCache();
   const { homeDir, roamingAppData } = input;
   const short = (p: string) =>
     inside(homeDir, p) ? '~' + resolve(p).slice(resolve(homeDir).length) : p;
@@ -570,7 +574,9 @@ export async function readConfigs(input: ReadInput): Promise<ConfigRead> {
   const seen = new Set<string>();
   const folders: string[] = [];
   for (const w of [...workspaces, ...input.bots.map((b) => b.folder)]) {
-    if (!w || !isAbsolute(w)) continue;
+    // A network share or device path is never opened: an offline share stalls
+    // the refresh, and reading one sends a sign-in attempt to that host.
+    if (!w || !isAbsolute(w) || isNetworkOrDevicePath(w)) continue;
     const key = comparable(w);
     if (seen.has(key)) continue;
     seen.add(key);

@@ -10,4 +10,4 @@ export {
 } from './command';
 export { MistakeLog, type MistakeLogOptions } from './service';
 export { logPaths, MISTAKES_DIR_NAME, PROOFS_DIR_NAME } from './store';
-export { looksSecret } from './secrets';
+export { looksLikeSecret, looksSecret } from './secrets';

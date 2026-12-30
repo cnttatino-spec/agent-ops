@@ -7,10 +7,12 @@ import type {
   SessionSummary,
 } from '../shared/contracts';
 import {
+  botGaps,
   buildToday,
   IN_PROGRESS_QUIET_MS,
   NEW_MISTAKE_MS,
   needsYouCount,
+  notKnown,
   WAITING_LONG_MS,
   type TodayInput,
 } from './today';
@@ -407,5 +409,57 @@ describe('buildToday: current work', () => {
       stuck: [],
       needsYou: { questions: [], plans: [], sessions: [], mistakes: [] },
     });
+  });
+});
+
+describe('what Today does not know', () => {
+  const ready = {
+    plans: 'ready',
+    bots: 'ready',
+    sessions: 'ready',
+    mistakes: 'ready',
+  } as const;
+  it('is empty only when every source a section needs has answered', () => {
+    expect(notKnown(ready, ['plans', 'bots'])).toBe('');
+    expect(notKnown({ ...ready, mistakes: 'failed' }, ['plans', 'bots'])).toBe(
+      '',
+    );
+    expect(notKnown({ ...ready, bots: 'reading' }, ['plans', 'bots'])).toBe(
+      'Reading bots…',
+    );
+    expect(
+      notKnown(
+        {
+          plans: 'reading',
+          bots: 'failed',
+          sessions: 'reading',
+          mistakes: 'reading',
+        },
+        ['plans', 'bots', 'sessions', 'mistakes'],
+      ),
+    ).toBe(
+      'Not known: bots could not be read. Reading plans, sessions and mistakes…',
+    );
+    expect(notKnown({ ...ready, bots: 'failed' }, ['plans', 'bots'], 3)).toBe(
+      'May be incomplete: bots could not be read.',
+    );
+  });
+  it('names bots that are missing or old', () => {
+    const b = (name: string, server = '', checkedAt?: string) => ({
+      name,
+      server,
+      unread: checkedAt === undefined ? null : { checkedAt, error: 'x' },
+    });
+    expect(botGaps([b('A')], String)).toEqual([]);
+    expect(
+      botGaps(
+        [b('A'), b('B', 'laptop'), b('C', '', NOW), b('D', '', '')],
+        () => 'Yesterday 18:00',
+      ),
+    ).toEqual([
+      "Not included: B, on another server. Agent Ops reads only this PC's bots.",
+      'Items of C are from Yesterday 18:00.',
+      'Items of D were never read.',
+    ]);
   });
 });

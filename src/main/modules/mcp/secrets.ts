@@ -179,6 +179,11 @@ export interface ArgInfo {
   userinfo: boolean;
   query: string[];
   bearer: boolean;
+  /**
+   * The name of an argument shaped `NAME=value` (as after `-e`) or
+   * `Name: value` (a header), when the value is not empty; else ''.
+   */
+  named: string;
 }
 
 /** One command-line argument: only its flag name and secret hints are kept. */
@@ -190,17 +195,31 @@ export function argScanner(): Scanner {
   let inline = false;
   let window = '';
   let bearer = false;
+  // `--flag=value`: the value is scanned as a URL like a plain argument.
+  let afterEquals = false;
+  // `NAME=value` or `Name: value`: the name, its end and whether a value follows.
+  let lead = '';
+  let leadState: 'name' | 'value' | 'filled' | 'none' = 'name';
   const url = urlScanner(false);
   return {
     push(text) {
       for (const c of text) {
         if (length++ === 0 && c === '-') flagMode = true;
         if (flagMode) {
-          if (flagEnded) inline = true;
-          else if (c === '=') flagEnded = true;
+          if (flagEnded) {
+            inline = true;
+            if (afterEquals) url.push(c);
+          } else if (c === '=') flagEnded = afterEquals = true;
           else if (/[\w-]/.test(c) && flag.length < 64) flag += c;
           else flagEnded = true;
         } else url.push(c);
+        if (leadState === 'name') {
+          if ((c === '=' || c === ':') && lead) leadState = 'value';
+          else if (/[\w.-]/.test(c) && lead.length < 64) lead += c;
+          else leadState = 'none';
+        } else if (leadState === 'value' && !/\s/.test(c))
+          // `${VAR}`, `$VAR` or `%VAR%` is a reference, not an inline value.
+          leadState = c === '$' || c === '%' ? 'none' : 'filled';
         if (window === 'bearer ' && !/\s/.test(c)) bearer = true;
         window = (window + c.toLowerCase()).slice(-7);
       }
@@ -214,6 +233,7 @@ export function argScanner(): Scanner {
         userinfo: u.userinfo,
         query: u.query,
         bearer,
+        named: !flagMode && leadState === 'filled' ? lead : '',
       };
     },
   };
@@ -231,6 +251,8 @@ export function argSecrets(args: ArgInfo[]): string[] {
     if (a.userinfo) out.push('args URL user info');
     for (const q of a.query) out.push(`args URL ?${keyName(q)}`);
     if (a.bearer) out.push('args Bearer');
+    if (a.named && !a.bearer && SECRET_NAME.test(a.named))
+      out.push(`args ${keyName(a.named)}`);
   });
   return [...new Set(out)];
 }

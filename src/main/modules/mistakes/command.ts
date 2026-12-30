@@ -2,7 +2,7 @@
 //   agent-ops.exe --mistake --severity medium --cause skipped-verification
 //     --what "..." --why "..." --rule "..." [--bot X] [--item 42]
 //     [--after-done] [--found-by owner] [--rule-ref rules/x.md] [--agent Claude]
-//   agent-ops.exe --mistake --show [--bot X] [--days 30]
+//   agent-ops.exe --mistake --show [--bot X] [--days 30] [--limit 30]
 //   agent-ops.exe --mistake --causes
 //   agent-ops.exe --mistake --withdraw m-<uuid> [--note "..."]
 //   agent-ops.exe --proof --item 42 --kind test --ref "<path or URL>"
@@ -49,11 +49,13 @@ import { logPaths } from './store';
 export const MISTAKE_FLAG = '--mistake';
 export const PROOF_FLAG = '--proof';
 export const MISTAKE_USAGE =
-  'Use: --mistake --severity low|medium|high --cause <cause> --what "<what went wrong>" --why "<root cause>" --rule "<the rule that would have prevented it>" [--bot <name or ID>] [--item 42] [--after-done] [--found-by self|owner|other-bot|test|user] [--rule-ref rules/<file>.md|skill:<name>]; or --mistake --show [--bot X] [--days 30]; --mistake --causes; --mistake --withdraw m-<id> [--note "..."] [--bot X] (own mistakes only)';
+  'Use: --mistake --severity low|medium|high --cause <cause> --what "<what went wrong>" --why "<root cause>" --rule "<the rule that would have prevented it>" [--bot <name or ID>] [--item 42] [--after-done] [--found-by self|owner|other-bot|test|user] [--rule-ref rules/<file>.md|skill:<name>]; or --mistake --show [--bot X] [--days 30] [--limit 30]; --mistake --causes; --mistake --withdraw m-<id> [--note "..."] [--bot X] (own mistakes only, run from the bot folder)';
 export const PROOF_USAGE =
   'Use: --proof --item 42 --kind test|screenshot|live-url|review|check|other --ref "<file path or URL>" [--note "what it shows"] [--bot <name or ID>]; or --proof --show --item 42';
 /** All arguments together may not be longer than this. */
 export const MAX_ARGS_CHARS = 16 * 1024;
+/** --show prints this many mistakes, the newest first, unless --limit says otherwise. */
+export const SHOW_LIMIT = 30;
 
 export interface LogCommandContext {
   /** The Agent Ops data folder (fallback for the logs and the Orca cache). */
@@ -85,6 +87,7 @@ const MISTAKE_OPTIONS = [
   'agent',
   'show',
   'days',
+  'limit',
   'causes',
   'withdraw',
   'note',
@@ -237,6 +240,11 @@ export async function runMistake(
       const by = (await findBot(botArg(o.bot), lookup)).bot;
       // Inside a bot folder, --bot may not name another bot.
       const folderBot = (await findBot(undefined, lookup)).bot;
+      // Outside one, --bot cannot be checked, so any agent could name any bot.
+      if (!folderBot.id && !folderBot.name)
+        fail(
+          'A mistake can only be withdrawn from the folder of the bot that logged it. Ask that bot, or ask the owner to withdraw it in Agent Ops.',
+        );
       if (
         o.bot !== undefined &&
         (folderBot.id || folderBot.name) &&
@@ -260,10 +268,13 @@ export async function runMistake(
       return { code: 0, stdout: `withdrawn ${ref}\n`, stderr: '' };
     }
     if (o.show) {
-      only(['show', 'bot', 'days'], 'show');
+      only(['show', 'bot', 'days', 'limit'], 'show');
       const days = o.days === undefined ? 30 : Number(o.days);
       if (!Number.isInteger(days) || days < 1 || days > 365)
         fail('--days must be a whole number from 1 to 365.');
+      const limit = o.limit === undefined ? SHOW_LIMIT : Number(o.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 10_000)
+        fail('--limit must be a whole number from 1 to 10000.');
       const filter = botArg(o.bot)?.trim().toLowerCase();
       const { records, problems } = await readMistakeRecords(
         paths,
@@ -282,7 +293,10 @@ export async function runMistake(
             m.bot.id === filter ||
             m.bot.name.toLowerCase() === filter),
       );
-      const lines = shown.map((m) =>
+      const newest = [...shown]
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+        .slice(0, limit);
+      const lines = newest.map((m) =>
         [
           `${m.id} ${m.at.slice(0, 10)} [${m.severity}] ${m.cause}${m.recurring.length ? ' RECURRING' : ''} ${botLabel(m.bot)}${m.item ? ` ${m.item}` : ''}${m.afterDone ? ' after done' : ''}`,
           `  What: ${m.what}`,
@@ -296,12 +310,13 @@ export async function runMistake(
         code: 0,
         stdout:
           (lines.length
-            ? `${lines.length} mistake${lines.length === 1 ? '' : 's'} in the last ${days} days:\n${lines.join('\n')}`
+            ? `${shown.length} mistake${shown.length === 1 ? '' : 's'} in the last ${days} days${lines.length < shown.length ? `; the newest ${lines.length} are shown, add --limit ${shown.length} for all` : ''}:\n${lines.join('\n')}`
             : `No mistakes in the last ${days} days.`) + '\n',
         stderr: problems.map((p) => `Agent Ops mistake: ${p}\n`).join(''),
       };
     }
     if (o.days !== undefined) fail('--days goes with --show.');
+    if (o.limit !== undefined) fail('--limit goes with --show.');
     if (o.note !== undefined) fail('--note goes with --withdraw.');
     const severity: Severity = oneOf(SEVERITIES, o.severity, 'severity');
     const cause: MistakeCause = oneOf(MISTAKE_CAUSES, o.cause, 'cause');

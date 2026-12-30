@@ -1,10 +1,9 @@
 // What the daily backup may copy and commit: the allowlist, the excluded
-// names, the 1 MiB cap, strict text decoding and the secret pattern. A file
-// is a possible secret when either the secret pattern below or the mistakes
-// module's looksSecret matches it, so the backup is at least as strict as
-// both.
+// names, the 1 MiB cap and strict text decoding. A file is a possible secret
+// when looksLikeSecret (mistakes/secrets.ts) matches it. Mistakes and proofs
+// are refused with the same check when they are written.
 
-import { looksSecret } from '../mistakes/secrets';
+import { looksLikeSecret } from '../mistakes/secrets';
 
 /** Files larger than this are never copied or committed. */
 export const MAX_BYTES = 1024 * 1024;
@@ -66,6 +65,8 @@ export function excludedPath(relative: string): boolean {
 export const MIRROR_PATH =
   /^bots\/[^/]+\/memory-copy\/(?:(?:SOUL|MEMORY)\.md|memory\/.+\.md)$/i;
 const IN_MIRROR = /^bots\/[^/]+\/memory-copy(?:\/|$)/i;
+/** Whether an agent-skills path is in a bot's memory copy, which only the backup writes. */
+export const inMirror = (relative: string) => IN_MIRROR.test(relative);
 
 /** Why an agent-skills path may not be committed by name alone, or ''. */
 export function pathProblem(relative: string): string {
@@ -105,47 +106,6 @@ export function decodeText(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
-}
-
-// The quote characters the pattern writes as ["'\x60].
-const Q = '["\'`]';
-const QS = '["\'*`]';
-/**
- * The backup secret pattern, one alternative per line, with the i and m
- * flags. Every alternative is bounded per starting position and the text is
- * at most 1 MiB, so a scan stays short.
- */
-const SCRIPT_SECRET = new RegExp(
-  [
-    // Private key blocks.
-    String.raw`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`,
-    // AWS access key ids.
-    String.raw`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`,
-    // A bare AWS secret; hex Git SHAs are common in notes.
-    String.raw`(?<![A-Za-z0-9/+=])(?![0-9a-f]{40})[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
-    // Provider token prefixes.
-    String.raw`\b(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-(?:proj-|ant-)?|AIza|hf_|npm_|sb_(?:secret|publishable)_|sbp_|[sr]k_live_|glpat-)[A-Za-z0-9_\-]{12,}`,
-    // Telegram bot tokens.
-    String.raw`\b[0-9]{8,10}:AA[\w\-]{30,}`,
-    // JWTs.
-    String.raw`\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}`,
-    String.raw`\bBearer[ \t]+[A-Za-z0-9._~+/\-]{16,}`,
-    String.raw`\bAuthorization${Q}*[ \t]*:[ \t]*${Q}*Basic[ \t]+[A-Za-z0-9+/=]{12,}`,
-    // A key, secret, token or password label (also Vietnamese "mật khẩu" and "mk") with a value.
-    String.raw`(?<!\w)(?!tokens?${QS}*[ \t]*:)(?:[A-Z_0-9]*(?:KEY|SECRET|TOKEN|PASSWORD)|api[ _\-]?keys?|secret[ _\-]?access[ _\-]?keys?|(?:access|auth|refresh|bot|client|session)[ _\-]?tokens?|tokens?|passwords?|passwd|pwd|passphrases?|(?:client[ _\-]?)?secrets?|m(?:a|\u1EAD)t[ \t]+kh(?:a|\u1EA9)u|mk)${QS}*\s*[:=][ \t*"'\x60]*[^\s"'<>$\x60*]`,
-    String.raw`\bpasswords?${QS}*[ \t]+(?:[\-\u2013\u2014]|is\b)[ \t]+${Q}*[^\s"'<>$\x60]`,
-    // A plain "token:" label also introduces prose and references in Markdown:
-    // match a standalone value or a long mixed alphanumeric value.
-    String.raw`\btokens?${QS}*[ \t]*:[ \t*"'\x60]*(?![A-Za-z0-9._~\-]+\.(?:md|txt|json|ya?ml|toml|ps1)\b)(?:[A-Za-z0-9._~+\-]+${QS}*[ \t]*\r?$|(?=[A-Za-z0-9._~+\-]*[0-9])(?=[A-Za-z0-9._~+\-]*[A-Za-z])[A-Za-z0-9._~+\-]{16,}(?=["'\x60 \t,;|]|\r?$))`,
-    // Credentials in a URL.
-    String.raw`\b[a-z][a-z0-9+.\-]{0,31}:\/\/[^\/\s:@]+:[^\s@]+@`,
-  ].join('|'),
-  'imu',
-);
-
-/** looksLikeSecret: the backup secret pattern or the mistakes module's check. */
-export function looksLikeSecret(text: string): boolean {
-  return SCRIPT_SECRET.test(text) || looksSecret(text);
 }
 
 /** Why these bytes may not be backed up, or '' when they may. */

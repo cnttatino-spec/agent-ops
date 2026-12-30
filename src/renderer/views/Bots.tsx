@@ -9,6 +9,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import type {
   BotDetail,
   BotItem,
+  BotReadState,
   BotsResponse,
   BotSummary,
   OrcaStatus,
@@ -52,6 +53,39 @@ export function StaleBanner({ orca }: { orca: OrcaStatus }) {
         <p>{orca.error || 'Orca is not reachable.'}</p>
       </div>
     </section>
+  );
+}
+
+/** Says when a bot's items are not from the last Orca read, and why. */
+export function BotReadNote({
+  bot,
+  counts = false,
+}: {
+  bot: BotReadState;
+  /** The Scorecard's wording: its numbers, not its items. */
+  counts?: boolean;
+}) {
+  if (bot.server)
+    return (
+      <span className="bot-read-note">
+        <span className="pill bot-remote">On another server</span>
+        <small>
+          On Orca server {bot.server}. Agent Ops reads only this PC&apos;s bots,
+          so its {counts ? 'tasks are not counted' : 'items are not shown'}.
+        </small>
+      </span>
+    );
+  if (!bot.unread) return null;
+  return (
+    <span className="bot-read-note">
+      <span className="pill bot-unread">Out of date</span>
+      <small>
+        {bot.unread.checkedAt
+          ? `${counts ? 'Task numbers' : 'Items'} from ${new Date(bot.unread.checkedAt).toLocaleString('en-GB')}.`
+          : 'Never read.'}{' '}
+        {bot.unread.error}
+      </small>
+    </span>
   );
 }
 
@@ -102,7 +136,8 @@ function BotCard({ bot, now }: { bot: BotSummary; now: string }) {
           </span>
         )}
       </div>
-      <OpenCounts counts={bot.openItems} />
+      <BotReadNote bot={bot} />
+      {!bot.server && <OpenCounts counts={bot.openItems} />}
       <BotJournal bot={bot} />
       {bot.lastActivityAt && (
         <small className="muted">
@@ -195,7 +230,10 @@ export function Bots({ query }: { query: string }) {
           columns={[
             { label: 'Bot', sort: (b) => b.name },
             { label: 'Agent', sort: (b) => b.agent },
-            { label: 'Status', sort: (b) => Number(b.paused) },
+            {
+              label: 'Status',
+              sort: (b) => (b.server || b.unread ? 2 : 0) + Number(b.paused),
+            },
             { label: 'Live sessions', sort: (b) => b.liveSessions },
             {
               label: 'Open items',
@@ -218,11 +256,10 @@ export function Bots({ query }: { query: string }) {
               </td>
               <td>
                 {bot.paused && <span className="pill bot-paused">Paused</span>}
+                <BotReadNote bot={bot} />
               </td>
               <td>{bot.liveSessions || ''}</td>
-              <td>
-                <OpenCounts counts={bot.openItems} />
-              </td>
+              <td>{!bot.server && <OpenCounts counts={bot.openItems} />}</td>
               <td>
                 <BotJournal bot={bot} />
               </td>
@@ -416,8 +453,9 @@ export function BotPage() {
         <h2>{bot.name}</h2>
         <AgentBadge name={agentName(bot.agent)} />
         {bot.paused && <span className="pill bot-paused">Paused</span>}
-        <OpenCounts counts={bot.openItems} />
+        {!bot.server && <OpenCounts counts={bot.openItems} />}
       </div>
+      <BotReadNote bot={bot} />
       {!bot.folder && (
         <p className="muted">No bot folder on this computer has this bot.</p>
       )}
@@ -537,7 +575,7 @@ export function BotPage() {
               </div>
             )
           ) : (
-            <p className="muted">No open items.</p>
+            !bot.server && <p className="muted">No open items.</p>
           ))}
       </section>
     </section>

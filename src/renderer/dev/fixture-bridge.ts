@@ -1433,6 +1433,11 @@ const SAMPLE_BOT_IDS = [
   '0a0a0a0a-0000-4000-8000-000000000002',
   '0a0a0a0a-0000-4000-8000-000000000003',
 ];
+/** A bot the last sample Orca read could not get. */
+const SAMPLE_UNREAD = {
+  checkedAt: '2026-12-15T09:00:00.000Z',
+  error: 'Orca refused the request: The sample bot is locked',
+};
 const SAMPLE_ORPHAN_ID = '0a0a0a0a-0000-4000-8000-0000000000ff';
 
 /** Synthetic bots for the sample and test modes; no real bot data. */
@@ -1444,6 +1449,8 @@ export function sampleBots(stale = false): BotsResponse {
     bots: [
       {
         id: SAMPLE_BOT_IDS[0]!,
+        server: '',
+        unread: null,
         name: 'Sample Director',
         agent: 'claude',
         paused: false,
@@ -1460,6 +1467,8 @@ export function sampleBots(stale = false): BotsResponse {
       },
       {
         id: SAMPLE_BOT_IDS[1]!,
+        server: '',
+        unread: SAMPLE_UNREAD,
         name: 'Sample Developer',
         agent: 'codex',
         paused: false,
@@ -1476,6 +1485,8 @@ export function sampleBots(stale = false): BotsResponse {
       },
       {
         id: SAMPLE_BOT_IDS[2]!,
+        server: 'sample-laptop',
+        unread: null,
         name: 'Sample Coach',
         agent: 'antigravity',
         paused: true,
@@ -1511,6 +1522,8 @@ export function sampleBot(id: string, stale = false): BotDetail | null {
     name: orphan!.name,
     agent: 'claude',
     paused: false,
+    server: '',
+    unread: null,
     folder: orphan!.folder,
     openItems: {},
     newestJournal: null,
@@ -2114,6 +2127,8 @@ export function sampleScorecard(): ScorecardResponse {
       {
         bot: { id: SAMPLE_BOT_IDS[0]!, name: 'Sample Director' },
         inOrca: true,
+        server: '',
+        unread: null,
         week: metrics({
           done: 7,
           canceled: 1,
@@ -2165,6 +2180,8 @@ export function sampleScorecard(): ScorecardResponse {
       {
         bot: { id: SAMPLE_BOT_IDS[1]!, name: 'Sample Developer' },
         inOrca: true,
+        server: '',
+        unread: SAMPLE_UNREAD,
         week: metrics({
           done: 4,
           opened: 5,
@@ -2244,6 +2261,8 @@ export function sampleScorecard(): ScorecardResponse {
       {
         bot: { id: SAMPLE_BOT_IDS[2]!, name: 'Sample Coach' },
         inOrca: true,
+        server: 'sample-laptop',
+        unread: null,
         week: metrics({}),
         previous: metrics({}),
         readiness: {

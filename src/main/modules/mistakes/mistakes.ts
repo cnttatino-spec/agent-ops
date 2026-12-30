@@ -11,7 +11,7 @@ import type {
   MistakeView,
   RecurringReason,
 } from '../../../shared/contracts';
-import { looksSecret } from './secrets';
+import { looksLikeSecret } from './secrets';
 import {
   BLAMELESS_CAUSES,
   isMistakeRecord,
@@ -21,7 +21,12 @@ import {
   type MistakeLogged,
   type MistakeRecord,
 } from './schema';
-import { appendRecord, readRecords, type LogPaths } from './store';
+import {
+  appendRecord,
+  readRecords,
+  type LogPaths,
+  type ReadResult,
+} from './store';
 
 const DAY = 24 * 60 * 60 * 1000;
 /** The same bot, item and cause within this time is one mistake. */
@@ -29,34 +34,69 @@ export const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 
 export class LogInputError extends Error {}
 
-/** refuseSecrets throws when any of the texts looks like a secret. */
-export function refuseSecrets(texts: readonly string[]): void {
-  if (texts.some(looksSecret))
-    throw new LogInputError(
-      'The text looks like it holds a password, key or token, so it was not saved. Describe the problem without the secret.',
-    );
+/** The refusal, naming the field, so the writer knows what to change. */
+export const secretRefused = (field: string) =>
+  new LogInputError(
+    `Nothing was saved: "${field}" looks like it holds a password, key or token. ` +
+      "Reword it: a word such as password, key, token or secret followed by ':' or '=' counts as a secret whatever comes after it (even 'secret: none'), " +
+      'and so does a long run of mixed letters and digits. ' +
+      "Write it as prose, such as 'no secret was involved', and name a key by where it is kept, never by its value.",
+  );
+
+/** refuseSecrets throws when one of the named texts looks like a secret. */
+export function refuseSecrets(texts: Readonly<Record<string, string>>): void {
+  for (const [field, text] of Object.entries(texts))
+    if (looksLikeSecret(text)) throw secretRefused(field);
+}
+
+/**
+ * refuseSecretRecord throws when the JSON line written for a record looks
+ * like a secret. The backup scans the file, not the fields: JSON escapes
+ * (a newline becomes \n) and the quote and comma after a field can complete
+ * a match, as in a text that ends with "password:".
+ */
+export function refuseSecretRecord(record: object): void {
+  if (!looksLikeSecret(JSON.stringify(record))) return;
+  const field = Object.entries(record).find(([name, value]) =>
+    looksLikeSecret(JSON.stringify({ [name]: value, next: '' })),
+  );
+  throw secretRefused(field?.[0] ?? 'the entry');
 }
 
 export async function readMistakeRecords(
   paths: LogPaths,
   months?: number,
-): Promise<{ records: MistakeRecord[]; problems: string[] }> {
+): Promise<ReadResult<MistakeRecord>> {
   return readRecords(paths.mistakes, isMistakeRecord, months);
 }
 
 const sameBot = (a: MistakeLogged['bot'], b: MistakeLogged['bot']) =>
   a.id || b.id ? a.id === b.id : a.name.toLowerCase() === b.name.toLowerCase();
 
+/** Text compared for duplicates: case, spacing and end punctuation ignored. */
+const plain = (text: string) =>
+  text
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[\s.!]+$/, '')
+    .trim();
+
 /**
- * logMistake appends a logged mistake, or returns the ID of the same bot,
- * item and cause logged in the last 10 minutes.
+ * logMistake appends a logged mistake, or returns the ID of the same mistake
+ * (bot, item, cause, what and why) logged in the last 10 minutes.
  */
 export async function logMistake(
   paths: LogPaths,
   input: Omit<MistakeLogged, 'v' | 'id' | 'at' | 'kind'>,
   now: Date,
 ): Promise<{ id: string; duplicate: boolean }> {
-  refuseSecrets([input.what, input.why, input.rule, input.bot.name]);
+  refuseSecrets({
+    what: input.what,
+    why: input.why,
+    rule: input.rule,
+    bot: input.bot.name,
+  });
   const { records } = await readMistakeRecords(paths, 2);
   const withdrawn = new Set(
     records
@@ -70,6 +110,8 @@ export async function logMistake(
       sameBot(r.bot, input.bot) &&
       r.item === input.item &&
       r.cause === input.cause &&
+      plain(r.what) === plain(input.what) &&
+      plain(r.why) === plain(input.why) &&
       Math.abs(now.getTime() - Date.parse(r.at)) <= DUPLICATE_WINDOW_MS,
   );
   if (dup) return { id: dup.id, duplicate: true };
@@ -82,6 +124,7 @@ export async function logMistake(
   };
   if (!isMistakeRecord(record))
     throw new LogInputError('The mistake is not valid.');
+  refuseSecretRecord(record);
   await appendRecord(paths, paths.mistakes, now, record);
   return { id: record.id, duplicate: false };
 }
@@ -92,7 +135,7 @@ export async function correctMistake(
   input: Omit<MistakeCorrection, 'v' | 'id' | 'at'>,
   now: Date,
 ): Promise<string> {
-  if (input.note) refuseSecrets([input.note]);
+  if (input.note) refuseSecrets({ note: input.note });
   const { records } = await readMistakeRecords(paths);
   const logged = records.find(
     (r): r is MistakeLogged => r.kind === 'logged' && r.id === input.ref,
@@ -119,6 +162,7 @@ export async function correctMistake(
   };
   if (!isMistakeRecord(record))
     throw new LogInputError('The correction is not valid.');
+  refuseSecretRecord(record);
   await appendRecord(paths, paths.mistakes, now, record);
   return record.id;
 }

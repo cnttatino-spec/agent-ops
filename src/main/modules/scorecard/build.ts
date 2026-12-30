@@ -22,12 +22,13 @@ import { loadCache, type OrcaCache } from '../orca/cache';
 import { BotFiles } from '../orca/files';
 import { parseJournal } from '../orca/journal';
 import { botsDir } from '../orca/paths';
-import { isOpen } from '../orca/read';
+import { isOpen, readState } from '../orca/read';
 import { listFixes, type CatalogMatch } from './fixes';
 import {
   botKey,
   emptyMetrics,
   readiness,
+  statusTimes,
   weekRows,
   type ScoreSources,
   type WeekRow,
@@ -145,6 +146,26 @@ const weekInfo = (w: WeekData, now: Date): ScorecardWeek => ({
 });
 
 /**
+ * weekLogsFrom is the earliest time a mistake or proof record could count in a
+ * week: its start, or the creation of an item done in it, since a proof for
+ * such an item or a mistake against it counts however early it was logged.
+ * An item with no creation time could have records from any time.
+ */
+export function weekLogsFrom(cache: OrcaCache, range: WeekRange): number {
+  const start = range.start.getTime();
+  const end = range.end.getTime();
+  let from = start;
+  for (const list of Object.values(cache.items))
+    for (const item of list) {
+      const events = cache.history[item.uid]?.events ?? [];
+      const done = statusTimes(item, events, ['done']);
+      if (done.some((t) => t >= start && t < end))
+        from = Math.min(from, item.createdAt || -Infinity);
+    }
+  return from;
+}
+
+/**
  * buildScorecard returns the week asked for ("this", "last" or "2026-W50")
  * next to the week before, with readiness over the last 2 finished weeks.
  * A finished week stays live and "not final" for 7 days, so mistakes and
@@ -167,13 +188,33 @@ export async function buildScorecard(
     throw new LogInputError('That week has not started yet.');
   const paths = logPaths(ctx.dataDir, ctx.agentDataDir);
   const problems: string[] = [];
+  let journalProblem = '';
   const [cache, m, p, journals] = await Promise.all([
     loadCache(ctx.dataDir),
     readMistakeRecords(paths),
     readProofs(paths),
-    readJournals(ctx.homeDir, ctx.files ?? new BotFiles()).catch(() => ({})),
+    readJournals(ctx.homeDir, ctx.files ?? new BotFiles()).catch(
+      (): Record<string, BotJournalEntry[]> => {
+        journalProblem =
+          'The bot journals could not be read, so journal counts may be low.';
+        return {};
+      },
+    ),
   ]);
   problems.push(...m.problems, ...p.problems);
+  if (journalProblem) problems.push(journalProblem);
+  // A week is never frozen while a log or journal it may depend on was read
+  // only in part. Journals and unreadable log folders may hide anything; a bad
+  // log line or file only hides records up to its own time or month.
+  const damage = [
+    ...m.damage,
+    ...p.damage,
+    ...(journalProblem ? [{ problem: journalProblem, latest: Infinity }] : []),
+  ];
+  const readIncomplete = (range: WeekRange) => {
+    const from = weekLogsFrom(cache, range);
+    return damage.some((d) => d.latest >= from);
+  };
   const { mistakes } = await buildMistakes(m.records, now);
   const sources: ScoreSources = {
     bots: cache.bots.map((b) => ({ id: b.id, name: b.name })),
@@ -184,9 +225,16 @@ export async function buildScorecard(
     journals,
     now,
   };
-  const checkedAt = cache.checkedAt ? Date.parse(cache.checkedAt) : 0;
+  // A frozen week is never computed again, so it waits for every bot of this
+  // PC: the oldest read counts. Bots on other servers have no items here.
+  const checkedAt = Math.min(
+    ...[
+      cache.checkedAt,
+      ...Object.values(cache.unread).map((u) => u.checkedAt),
+    ].map((at) => (at ? Date.parse(at) : 0)),
+  );
   const backfilled = historyComplete(cache);
-  let freezeProblem = '';
+  const freezeProblems: string[] = [];
 
   const load = async (range: WeekRange): Promise<WeekData> => {
     const saved = await readSnapshot(paths.scorecards, range.id);
@@ -201,12 +249,16 @@ export async function buildScorecard(
       partialBots: partialBots(cache, range),
     };
     const settled = range.end.getTime() + FREEZE_GRACE_MS;
-    if (
+    const ready =
       settled <= now.getTime() &&
       checkedAt >= settled &&
       checkedAt - range.end.getTime() <= FREEZE_WINDOW_MS &&
-      backfilled
-    ) {
+      backfilled;
+    if (ready && readIncomplete(range))
+      freezeProblems.push(
+        `${range.id} is not final: it is not frozen while a log or journal could not be read in full.`,
+      );
+    else if (ready) {
       const snapshot: Snapshot = {
         v: SNAPSHOT_VERSION,
         week: range.id,
@@ -231,7 +283,9 @@ export async function buildScorecard(
           if (other) return fromSnapshot(other, range);
         }
       } catch (err) {
-        freezeProblem = `The snapshot of ${range.id} could not be saved: ${(err as Error)?.message ?? 'unknown error'}`;
+        freezeProblems.push(
+          `The snapshot of ${range.id} could not be saved: ${(err as Error)?.message ?? 'unknown error'}`,
+        );
       }
     }
     return data;
@@ -260,6 +314,7 @@ export async function buildScorecard(
       return {
         bot: base.bot,
         inOrca: base.inOrca,
+        ...readState(cache, base.bot.id),
         week: metricsOf(week, key),
         previous: metricsOf(previous, key),
         readiness: readiness(
@@ -309,6 +364,13 @@ export async function buildScorecard(
     problems.push(
       'Agent Ops has not read Orca yet, so task numbers are empty. Mistakes still count.',
     );
+  for (const b of cache.bots) {
+    const { unread } = readState(cache, b.id);
+    if (unread)
+      problems.push(
+        `${b.name || b.id} is out of date: Orca could not read it (${unread.error}). ${unread.checkedAt ? `Its task numbers are from ${new Date(unread.checkedAt).toLocaleString('en-GB')}.` : 'It has no task numbers yet.'} No later week becomes final until Orca can read it.`,
+      );
+  }
   if (week.unassigned)
     problems.push(
       `${week.unassigned} mistake${week.unassigned === 1 ? '' : 's'} in ${week.range.id} name no bot, so no row counts ${week.unassigned === 1 ? 'it' : 'them'}.`,
@@ -324,7 +386,7 @@ export async function buildScorecard(
       problems.push(
         `${w.range.id} is not final: mistakes and proofs logged until ${new Date(end + FREEZE_GRACE_MS - 1).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} still count.`,
       );
-    else
+    else if (!freezeProblems.some((p) => p.startsWith(`${w.range.id} `)))
       problems.push(
         `${w.range.id} is not final yet: it is frozen once Orca has been read again${backfilled ? '' : ' and its item history is read in full'}.`,
       );
@@ -334,7 +396,7 @@ export async function buildScorecard(
       problems.push(
         `${w.range.id} may be missing older tasks of ${w.partialBots.join(', ')}: Orca lists at most ${ITEM_LIST_LIMIT} items per bot.`,
       );
-  if (freezeProblem) problems.push(freezeProblem);
+  problems.push(...freezeProblems);
 
   return {
     week: weekInfo(week, now),

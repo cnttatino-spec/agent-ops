@@ -979,7 +979,9 @@ function Shell() {
 export function App() {
   return (
     <LedgerProvider>
-      <HashRouter>
+      {/* The search box keeps its text in the address. As a transition, that change
+          comes late with many plans and the next key replaces the letters before it. */}
+      <HashRouter useTransitions={false}>
         <Shell />
       </HashRouter>
     </LedgerProvider>

@@ -3,7 +3,7 @@ import {
   RecordFields,
   useViewLayout,
 } from '../components/ViewLayout';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type {
   BotsResponse,
@@ -15,9 +15,12 @@ import { planRoute } from '../components/ui';
 import { fold, placeLabel, planKey, whenLabel } from '../model';
 import { useLedger } from '../store';
 import {
+  botGaps,
   buildToday,
   needsYouCount,
+  notKnown,
   type CurrentWork,
+  type SourceState,
   type StuckReason,
   type TodayBot,
   type TodayItemRef,
@@ -48,29 +51,44 @@ function useTodayData() {
     (key: string, text: string) => setErrors((e) => ({ ...e, [key]: text })),
     [],
   );
+  const botsRound = useRef({ reading: false, again: false });
   const loadBots = useCallback(() => {
-    client.bots
-      .list({})
-      .then(async (list) => {
-        const details = await Promise.allSettled(
-          list.bots.map((b) => client.bots.get({ id: b.id })),
-        );
-        const items = list.bots.map((bot, i) => {
-          const d = details[i]!;
-          return { bot, items: d.status === 'fulfilled' ? d.value.items : [] };
-        });
-        const missing = details.filter((d) => d.status === 'rejected').length;
-        setBots({ list, items });
-        fail(
-          'bots',
-          missing
-            ? `Items of ${missing} bot${missing === 1 ? '' : 's'} could not be read.`
-            : '',
-        );
-      })
-      .catch((e: unknown) =>
-        fail('bots', message(e, 'Bots could not be read.')),
-      );
+    // One round asks for every bot. A change during a round starts one more after it.
+    const round = botsRound.current;
+    if (round.reading) {
+      round.again = true;
+      return;
+    }
+    round.reading = true;
+    void (async () => {
+      do {
+        round.again = false;
+        try {
+          const list = await client.bots.list({});
+          const details = await Promise.allSettled(
+            list.bots.map((b) => client.bots.get({ id: b.id })),
+          );
+          const items = list.bots.map((bot, i) => {
+            const d = details[i]!;
+            return {
+              bot,
+              items: d.status === 'fulfilled' ? d.value.items : [],
+            };
+          });
+          const missing = details.filter((d) => d.status === 'rejected').length;
+          setBots({ list, items });
+          fail(
+            'bots',
+            missing
+              ? `Items of ${missing} bot${missing === 1 ? '' : 's'} could not be read.`
+              : '',
+          );
+        } catch (e) {
+          fail('bots', message(e, 'Bots could not be read.'));
+        }
+      } while (round.again);
+      round.reading = false;
+    })();
   }, [client, fail]);
   const loadSessions = useCallback(() => {
     client.sessions
@@ -109,7 +127,23 @@ function useTodayData() {
       clearInterval(timer);
     };
   }, [client, loadBots, loadSessions, loadMistakes]);
-  return { bots, sessions, mistakes, errors: Object.values(errors) };
+  const stateOf = (key: string, value: unknown): SourceState =>
+    errors[key] ? 'failed' : value ? 'ready' : 'reading';
+  return {
+    bots,
+    sessions,
+    mistakes,
+    errors: Object.values(errors),
+    sources: {
+      // Orca did not answer: the items are from an earlier read, or there are none.
+      bots:
+        bots && !bots.list.orca.reachable
+          ? ('failed' as const)
+          : stateOf('bots', bots),
+      sessions: stateOf('sessions', sessions),
+      mistakes: stateOf('mistakes', mistakes),
+    },
+  };
 }
 
 function ItemLink({ refItem }: { refItem: TodayItemRef }) {
@@ -229,9 +263,9 @@ function CurrentItems({ c }: { c: CurrentWork }) {
 }
 
 export function Today({ query }: { query: string }) {
-  const { snapshot, settings } = useLedger();
+  const { snapshot, settings, error: plansError } = useLedger();
   const { layout, switcher } = useViewLayout('today');
-  const { bots, sessions, mistakes, errors } = useTodayData();
+  const { bots, sessions, mistakes, errors, sources: read } = useTodayData();
   const now = new Date().toISOString();
   const today = useMemo(() => {
     const plans = snapshot?.state.plans ?? [];
@@ -268,12 +302,33 @@ export function Today({ query }: { query: string }) {
       ].join('\n'),
     ),
   );
+  const sources = {
+    ...read,
+    plans: plansError
+      ? ('failed' as const)
+      : snapshot
+        ? ('ready' as const)
+        : ('reading' as const),
+  };
   const count = needsYouCount(today);
+  const unknownNeeds = notKnown(
+    sources,
+    ['plans', 'bots', 'sessions', 'mistakes'],
+    count,
+  );
+  const unknownStuck = notKnown(sources, ['plans', 'bots'], today.stuck.length);
+  const unknownCurrent = notKnown(sources, ['bots'], today.current.length);
+  const gaps = botGaps(bots?.list.bots ?? [], (at) => whenLabel(at, now));
   const shownCount =
     questions.length + plans.length + waiting.length + newMistakes.length;
   // With a search, show "x of y" when it hides part of a section.
-  const counted = (shown: number, total: number) =>
-    q && shown !== total ? `${shown} of ${total}` : String(total);
+  // No number at all when "0" would only mean "not known yet".
+  const counted = (shown: number, total: number, unknown: string) =>
+    !total && unknown
+      ? ''
+      : q && shown !== total
+        ? `${shown} of ${total}`
+        : String(total);
   return (
     <section className="sessions-view today-view" aria-label="Today">
       {settings && !snapshot?.state.plans.length && noWorkspace(settings) && (
@@ -292,15 +347,26 @@ export function Today({ query }: { query: string }) {
           {e}
         </p>
       ))}
+      {gaps.length > 0 && (
+        <p className="muted today-gaps" role="note">
+          {gaps.join(' ')}
+        </p>
+      )}
       <section
         className="session-group today-needs"
         aria-label="Needs you today"
       >
         <h3>
           Needs you today{' '}
-          <small className="muted">{counted(shownCount, count)}</small>
+          <small className="muted">
+            {counted(shownCount, count, unknownNeeds)}
+          </small>
         </h3>
-        {count === 0 && <p className="muted">Nothing waits on you.</p>}
+        {(unknownNeeds || count === 0) && (
+          <p className="muted" role="status">
+            {unknownNeeds || 'Nothing waits on you.'}
+          </p>
+        )}
         {count > 0 && shownCount === 0 && (
           <p className="muted">No matches for this search.</p>
         )}
@@ -410,9 +476,10 @@ export function Today({ query }: { query: string }) {
         <h3>
           Stuck{' '}
           <small className="muted">
-            {counted(stuck.length, today.stuck.length)}
+            {counted(stuck.length, today.stuck.length, unknownStuck)}
           </small>
         </h3>
+        {unknownStuck && <p className="muted">{unknownStuck}</p>}
         {stuck.length ? (
           <ul className="today-list">
             {stuck.map((s, i) => (
@@ -422,7 +489,7 @@ export function Today({ query }: { query: string }) {
         ) : today.stuck.length ? (
           <p className="muted">No matches for this search.</p>
         ) : (
-          <p className="muted">Nothing is stuck.</p>
+          !unknownStuck && <p className="muted">Nothing is stuck.</p>
         )}
       </section>
       <section
@@ -432,9 +499,10 @@ export function Today({ query }: { query: string }) {
         <h3>
           Current work{' '}
           <small className="muted">
-            {counted(current.length, today.current.length)}
+            {counted(current.length, today.current.length, unknownCurrent)}
           </small>
         </h3>
+        {unknownCurrent && <p className="muted">{unknownCurrent}</p>}
         {current.length ? (
           layout === 'table' ? (
             <DataTable
@@ -485,7 +553,9 @@ export function Today({ query }: { query: string }) {
         ) : today.current.length ? (
           <p className="muted">No matches for this search.</p>
         ) : (
-          <p className="muted">No bot is working on an item right now.</p>
+          !unknownCurrent && (
+            <p className="muted">No bot is working on an item right now.</p>
+          )
         )}
       </section>
     </section>

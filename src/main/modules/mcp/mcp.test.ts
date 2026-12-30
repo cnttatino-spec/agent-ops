@@ -183,6 +183,36 @@ describe('scanners', () => {
       argSecrets(args(['--header', `Authorization: Bearer ${CANARY}`])),
     ).toEqual(['args Bearer']);
     expect(argSecrets(args(['-y', 'pkg', '--port', '8080']))).toEqual([]);
+    // A flag's inline value is scanned like a URL argument.
+    expect(
+      argSecrets(
+        args([
+          'mcp-remote',
+          `--url=https://u:${CANARY}@h.test/mcp?api_key=${CANARY}`,
+        ]),
+      ),
+    ).toEqual(['args URL user info', 'args URL ?api_key']);
+    // `-e NAME=value` and a header-shaped `Name: value`, by name only.
+    expect(
+      argSecrets(
+        args(['run', '-e', `GITHUB_TOKEN=${CANARY}`, '-e', 'LOG_LEVEL=debug']),
+      ),
+    ).toEqual(['args GITHUB_TOKEN']);
+    expect(argSecrets(args(['--header', `X-Api-Key: ${CANARY}`]))).toEqual([
+      'args X-Api-Key',
+    ]);
+    // A reference or an empty value is not inline.
+    expect(
+      argSecrets(
+        args([
+          '-e',
+          'GITHUB_TOKEN=',
+          '-e',
+          'API_KEY=${API_KEY}',
+          'https://h.test/x',
+        ]),
+      ),
+    ).toEqual([]);
     clean(args([`--api-key=${CANARY}`, CANARY]));
   });
 });
@@ -593,6 +623,51 @@ describe('config files', () => {
     ]);
   });
 
+  it('checks git again on the next read, so a failure or a later git add is not kept', async () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, 'repo', '.git'), { recursive: true });
+    put(
+      path.join(dir, 'repo', '.mcp.json'),
+      JSON.stringify({ mcpServers: { x: { env: { API_TOKEN: CANARY } } } }),
+    );
+    let tracked = false;
+    const input = {
+      homeDir: path.join(dir, 'home'),
+      roamingAppData: path.join(dir, 'home', 'r'),
+      workspaces: [path.join(dir, 'repo')],
+      bots: [],
+      git: async () => {
+        if (!tracked) throw new Error('timed out');
+        return '.mcp.json\n';
+      },
+    };
+    const first = await readConfigs(input);
+    expect(first.definitions[0]).toMatchObject({ inGitRepo: false });
+    tracked = true;
+    const second = await readConfigs(input);
+    expect(second.definitions[0]).toMatchObject({ inGitRepo: true });
+  });
+
+  it('never opens a project on a network share or device path', async () => {
+    const dir = tempDir();
+    put(
+      path.join(dir, 'repo', '.mcp.json'),
+      JSON.stringify({ mcpServers: { x: { command: 'npx' } } }),
+    );
+    const git = vi.fn(async () => '');
+    const device = '\\\\?\\' + path.resolve(dir, 'repo');
+    const read = await readConfigs({
+      homeDir: path.join(dir, 'home'),
+      roamingAppData: path.join(dir, 'home', 'r'),
+      workspaces: [device, device.replace(/\\/g, '/')],
+      bots: [],
+      git,
+    });
+    expect(read.definitions).toEqual([]);
+    expect(read.files).toEqual([]);
+    expect(git).not.toHaveBeenCalled();
+  });
+
   it('reads nothing and fails nothing when no config exists', async () => {
     const dir = tempDir();
     const read = await readConfigs({
@@ -663,6 +738,8 @@ const bot = (id: string, name: string, folder = '') => ({
   newestJournal: null,
   liveSessions: 0,
   lastActivityAt: '',
+  server: '',
+  unread: null,
 });
 const botsResponse: BotsResponse = {
   bots: [bot(ALPHA, 'Alpha', 'alpha'), bot(BETA, 'Beta')],

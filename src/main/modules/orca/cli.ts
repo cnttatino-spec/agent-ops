@@ -14,6 +14,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EVENT = /^e\d{1,12}$/;
 
 export class OrcaCliError extends Error {}
+/** Orca answered, but with a refusal; the message is Orca's own. */
+export class OrcaRefusal extends OrcaCliError {}
 
 /** execFile with no shell, a 10 s timeout and an 8 MiB output limit. */
 export function processRunner(executable: string): OrcaRunner {
@@ -87,9 +89,22 @@ async function call(runner: OrcaRunner, args: string[]): Promise<unknown> {
   } catch {
     throw new OrcaCliError('Orca gave an answer Agent Ops cannot read.');
   }
-  const envelope = parsed as { ok?: unknown; result?: unknown };
-  if (!envelope || envelope.ok !== true || typeof envelope.result !== 'object')
-    throw new OrcaCliError('Orca refused the request.');
+  const envelope = parsed as {
+    ok?: unknown;
+    result?: unknown;
+    error?: { message?: unknown } | null;
+  } | null;
+  if (
+    !envelope ||
+    envelope.ok !== true ||
+    !envelope.result ||
+    typeof envelope.result !== 'object'
+  ) {
+    const why = str(envelope?.error?.message)
+      .replace(/\p{Cc}+/gu, ' ')
+      .slice(0, 200);
+    throw new OrcaRefusal(`Orca refused the request${why ? `: ${why}` : '.'}`);
+  }
   return envelope.result;
 }
 
@@ -98,6 +113,8 @@ export interface CliBot {
   name: string;
   agent: string;
   paused: boolean;
+  /** The paired Orca server the bot lives on; absent for a bot of this PC. */
+  server?: string;
 }
 export interface CliWait {
   text: string;
@@ -146,19 +163,38 @@ const list = (v: unknown): Record<string, unknown>[] =>
       )
     : [];
 
-/** `orca bot list --json` */
-export async function listBots(runner: OrcaRunner): Promise<CliBot[]> {
+/** A server's name, from `{ name, on }` or plain text; '' for this PC. */
+const serverName = (v: unknown): string =>
+  v && typeof v === 'object'
+    ? str((v as { name?: unknown }).name) || 'another Orca server'
+    : str(v);
+
+/**
+ * `orca bot list --json`: this PC's bots and those of paired servers. A
+ * paired server that did not answer is in `unreachable`, without its bots.
+ */
+export async function listBots(
+  runner: OrcaRunner,
+): Promise<{ bots: CliBot[]; unreachable: string[] }> {
   const result = (await call(runner, ['bot', 'list', '--json'])) as {
     bots?: unknown;
+    unreachable?: unknown;
   };
-  return list(result.bots)
-    .filter((b) => UUID.test(str(b.id)))
-    .map((b) => ({
-      id: str(b.id),
-      name: str(b.name),
-      agent: str(b.agent),
-      paused: b.paused === true,
-    }));
+  return {
+    bots: list(result.bots)
+      .filter((b) => UUID.test(str(b.id)))
+      .map((b) => {
+        const server = serverName(b.server);
+        return {
+          id: str(b.id),
+          name: str(b.name),
+          agent: str(b.agent),
+          paused: b.paused === true,
+          ...(server ? { server } : {}),
+        };
+      }),
+    unreachable: list(result.unreachable).map(serverName),
+  };
 }
 
 function item(raw: Record<string, unknown>): CliItem | null {

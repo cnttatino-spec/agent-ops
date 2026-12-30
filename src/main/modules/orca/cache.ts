@@ -23,6 +23,11 @@ export interface OrcaCache {
   items: Record<string, CliItem[]>;
   /** Per bot: newest chat activity, epoch ms. */
   chats: Record<string, number>;
+  /**
+   * Bots of this PC the last read could not get: their items and chats above
+   * are from the time in `checkedAt` ('' when they were never read).
+   */
+  unread: Record<string, { checkedAt: string; error: string }>;
   /** Per item UID. */
   history: Record<string, ItemHistory>;
 }
@@ -34,6 +39,7 @@ export function emptyCache(): OrcaCache {
     bots: [],
     items: {},
     chats: {},
+    unread: {},
     history: {},
   };
 }

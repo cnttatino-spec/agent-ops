@@ -29,9 +29,11 @@ import {
   FORBIDDEN,
   GHOST,
   ITEM_ASK,
+  ITEM_DONE,
   ITEM_WAIT,
   fakeOrca,
   makeHome,
+  sampleItems,
 } from './fixtures.test-support';
 
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -184,7 +186,10 @@ describe('cli', () => {
     execFileMock.mockImplementation((_f, _a, _o, done) =>
       done(null, '{"ok":true,"result":{"bots":[]}}'),
     );
-    await expect(listBots(processRunner('C:/x/orca.exe'))).resolves.toEqual([]);
+    await expect(listBots(processRunner('C:/x/orca.exe'))).resolves.toEqual({
+      bots: [],
+      unreachable: [],
+    });
     const [file, args, options] = execFileMock.mock.calls[0]!;
     expect(file).toBe('C:/x/orca.exe');
     expect(args).toEqual(['bot', 'list', '--json']);
@@ -352,6 +357,132 @@ describe('service', () => {
     await second.stop();
   });
 
+  it('skips one bot that cannot be read, refreshes the others and marks it out of date', async () => {
+    const t = setup();
+    let time = new Date('2026-12-15T08:00:00.000Z');
+    let fail: string | Error | undefined = 'Bot not found';
+    const logs: string[] = [];
+    const orca = fakeOrca({
+      failItems: (id) => (id === ALPHA ? fail : undefined),
+    });
+    const make = () =>
+      new OrcaService({
+        dataDir: t.data,
+        homeDir: t.home,
+        runner: orca.runner,
+        changed: () => {},
+        watch: false,
+        now: () => time,
+        log: (category) => logs.push(category),
+      });
+    const service = make();
+    const bot = async (id: string, from = service) =>
+      (await from.list()).bots.find((b) => b.id === id)!;
+    // Never read before: no data, and the reason is Orca's own.
+    await service.refresh();
+    expect((await service.list()).orca).toMatchObject({
+      reachable: true,
+      error: '',
+    });
+    expect((await bot(ALPHA)).unread).toEqual({
+      checkedAt: '',
+      error: 'Orca refused the request: Bot not found',
+    });
+    expect(await bot(BETA)).toMatchObject({ server: '', unread: null });
+    expect(orca.calls.some((c) => c[2] === 'list' && c.includes(BETA))).toBe(
+      true,
+    );
+
+    fail = undefined;
+    await service.refresh();
+    expect((await bot(ALPHA)).unread).toBeNull();
+    const items = (await service.get(ALPHA))!.items;
+    expect(items).toHaveLength(2);
+
+    // It stops answering: the last items stay, with the time they are from.
+    fail = new Error('timed out');
+    for (const minute of [2, 4]) {
+      time = new Date(Date.UTC(2026, 11, 15, 8, minute));
+      await service.refresh();
+      expect((await bot(ALPHA)).unread).toEqual({
+        checkedAt: '2026-12-15T08:00:00.000Z',
+        error: 'Orca did not answer.',
+      });
+    }
+    expect((await service.list()).orca.checkedAt).toBe(time.toISOString());
+    expect((await service.get(ALPHA))!.items).toHaveLength(2);
+    // Once for each new reason, not every 2 minutes.
+    expect(logs).toEqual([
+      `Orca could not read bot ${ALPHA}`,
+      `Orca could not read bot ${ALPHA}`,
+    ]);
+    await service.stop();
+    // The mark survives a restart.
+    const again = make();
+    expect((await bot(ALPHA, again)).unread?.checkedAt).toBe(
+      '2026-12-15T08:00:00.000Z',
+    );
+    await again.stop();
+  });
+
+  it('never asks for the items of a bot on another Orca server, and keeps it while that server is off', async () => {
+    const t = setup();
+    const far = '99999999-9999-4999-8999-999999999999';
+    let on = true;
+    const orca = fakeOrca({
+      bots: () =>
+        on
+          ? [
+              {
+                id: far,
+                name: 'Sample Coach',
+                agent: 'claude',
+                paused: false,
+                server: { name: 'sample-laptop', on: true },
+              },
+            ]
+          : [],
+      unreachable: () => (on ? [] : [{ name: 'sample-laptop' }]),
+    });
+    const service = new OrcaService({
+      dataDir: t.data,
+      homeDir: t.home,
+      runner: orca.runner,
+      changed: () => {},
+      watch: false,
+    });
+    for (const state of [true, false]) {
+      on = state;
+      await service.refresh();
+      const list = await service.list();
+      expect(list.orca.reachable).toBe(true);
+      expect(list.bots.map((b) => [b.id, b.server])).toEqual([
+        [ALPHA, ''],
+        [BETA, ''],
+        [far, 'sample-laptop'],
+      ]);
+      expect(list.bots.every((b) => b.unread === null)).toBe(true);
+    }
+    expect(orca.calls.some((c) => c.includes(far))).toBe(false);
+    await service.stop();
+  });
+
+  it('counts Orca as closed when no bot answers after the list', async () => {
+    const t = setup();
+    const orca = fakeOrca({ failItems: () => new Error('gone') });
+    const service = new OrcaService({
+      dataDir: t.data,
+      homeDir: t.home,
+      runner: orca.runner,
+      changed: () => {},
+      watch: false,
+    });
+    await service.refresh();
+    expect((await service.list()).orca.reachable).toBe(false);
+    expect(existsSync(cacheFile(t.data))).toBe(false);
+    await service.stop();
+  });
+
   it('before Orca ever answers, shows folders and no orphans', async () => {
     const t = setup(true);
     const service = t.make();
@@ -362,6 +493,74 @@ describe('service', () => {
     expect(list.bots).toHaveLength(3);
     expect(list.orphans).toEqual([]);
     expect(existsSync(cacheFile(t.data))).toBe(false);
+    await service.stop();
+  });
+
+  it('keeps a recently closed item that drops out of a full 100-item list, with its history', async () => {
+    const t = setup();
+    const base = sampleItems(ALPHA);
+    const filler = (n: number) => {
+      const at = Date.UTC(2026, 11, 5) + n * 60_000;
+      return {
+        ...base[2]!,
+        uid: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+        number: 100 + n,
+        lastEventId: null,
+        createdAt: at,
+        updatedAt: at,
+        closedAt: at,
+      };
+    };
+    // First read: the done item is the oldest of 100; then 1 newer item pushes it out.
+    let round = 0;
+    let short = false;
+    const lists = () =>
+      short
+        ? base.slice(0, 2)
+        : round === 0
+          ? [...base, ...Array.from({ length: 97 }, (_, i) => filler(i))]
+          : [
+              ...base.slice(0, 2),
+              ...Array.from({ length: 98 }, (_, i) => filler(i)),
+            ];
+    const runner = (args: readonly string[]) =>
+      args[1] === 'item' && args[2] === 'list'
+        ? Promise.resolve(
+            JSON.stringify({
+              id: 'x',
+              ok: true,
+              result: {
+                items: args.includes(ALPHA) ? lists() : [],
+                counts: {},
+              },
+            }),
+          )
+        : t.orca.runner(args);
+    const service = new OrcaService({
+      dataDir: t.data,
+      homeDir: t.home,
+      runner,
+      watch: false,
+      changed: () => {},
+      now: () => new Date('2026-12-15T08:00:00.000Z'),
+    });
+    await service.refresh();
+    await service.backfill();
+    const read = () => JSON.parse(readFileSync(cacheFile(t.data), 'utf8'));
+    expect(read().history[ITEM_DONE]).toBeDefined();
+    round = 1;
+    await service.refresh();
+    const kept = read();
+    expect(kept.items[ALPHA].map((i: { uid: string }) => i.uid)).toContain(
+      ITEM_DONE,
+    );
+    expect(kept.history[ITEM_DONE]).toBeDefined();
+    // A list under the cap is complete: a missing item is gone.
+    short = true;
+    await service.refresh();
+    expect(
+      read().items[ALPHA].map((i: { uid: string }) => i.uid),
+    ).not.toContain(ITEM_DONE);
     await service.stop();
   });
 

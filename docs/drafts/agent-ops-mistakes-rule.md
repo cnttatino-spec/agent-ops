@@ -32,11 +32,12 @@ agent-ops.exe --mistake --severity low|medium|high --cause <cause> \
 - Inside your bot folder the bot is found from bot.json; workers pass `--bot`.
 - `--mistake --causes` lists the 11 causes. Pick the closest; explain in `--why`.
 - Use `--rule-ref` when a rule or skill already covered it.
-- Wrong entry? `--mistake --withdraw m-<id> --note "<why>"`. Never edit the log.
+- Wrong entry? `--mistake --withdraw m-<id> --note "<why>"`, run from the bot's own
+  folder; outside it, ask the owner to withdraw it in Agent Ops. Never edit the log.
 
 ## Before similar work
 
-Run `agent-ops.exe --mistake --show [--days 30]` and follow the rules in it.
+Run `agent-ops.exe --mistake --show [--days 30] [--limit 30]` and follow the rules in it.
 
 ## Proof before "done"
 

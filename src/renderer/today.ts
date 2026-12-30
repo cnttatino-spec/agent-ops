@@ -188,6 +188,64 @@ export function buildToday(input: TodayInput): Today {
   };
 }
 
+/** What Today knows about one source: it answered, is being read, or could not be read. */
+export type SourceState = 'ready' | 'reading' | 'failed';
+export interface TodaySources {
+  plans: SourceState;
+  bots: SourceState;
+  sessions: SourceState;
+  mistakes: SourceState;
+}
+const listed = (names: string[]) =>
+  names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+/**
+ * What a section may not claim yet, or '' when every source it needs has
+ * answered. "Nothing" is true only then. `shown` is the number of entries from
+ * the other sources, or from an earlier read.
+ */
+export function notKnown(
+  sources: TodaySources,
+  needs: readonly (keyof TodaySources)[],
+  shown = 0,
+): string {
+  const of = (state: SourceState) =>
+    listed(needs.filter((name) => sources[name] === state));
+  const failed = of('failed');
+  const reading = of('reading');
+  return [
+    failed &&
+      `${shown ? 'May be incomplete' : 'Not known'}: ${failed} could not be read.`,
+    reading && `Reading ${reading}…`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** Which bots' items are missing on Today or are old, in plain sentences. */
+export function botGaps(
+  bots: readonly Pick<BotSummary, 'name' | 'server' | 'unread'>[],
+  when: (at: string) => string,
+): string[] {
+  const remote = bots.filter((b) => b.server).map((b) => b.name);
+  return [
+    ...(remote.length
+      ? [
+          `Not included: ${listed(remote)}, on another server. Agent Ops reads only this PC's bots.`,
+        ]
+      : []),
+    ...bots
+      .filter((b) => !b.server && b.unread)
+      .map((b) =>
+        b.unread!.checkedAt
+          ? `Items of ${b.name} are from ${when(b.unread!.checkedAt)}.`
+          : `Items of ${b.name} were never read.`,
+      ),
+  ];
+}
+
 /** How many things wait on the owner, for the tab badge. */
 export function needsYouCount(today: Today) {
   const n = today.needsYou;

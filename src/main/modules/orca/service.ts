@@ -19,7 +19,9 @@ import {
   listBots,
   listChats,
   listItems,
+  OrcaRefusal,
   showItem,
+  type CliBot,
   type CliEvent,
   type CliItem,
   type OrcaRunner,
@@ -36,6 +38,14 @@ export const MAX_CONCURRENT_CALLS = 2;
 export const RESTORE_THROTTLE_MS = 30_000;
 /** History pages read per item in one backfill. */
 export const MAX_HISTORY_PAGES = 20;
+/** Orca lists at most this many items per bot (`--limit 100`). */
+export const ITEM_LIST_CAP = 100;
+/**
+ * A closed item that drops out of the newest 100 stays cached this long after
+ * it closed: a week plus the scorecard's 28-day freeze window, so a week that
+ * is not frozen yet still counts it.
+ */
+export const KEEP_CLOSED_MS = 35 * 24 * 60 * 60 * 1000;
 
 /** One shared limiter: at most limit Orca calls run at once, whoever asks. */
 export function limitRunner(runner: OrcaRunner, limit: number): OrcaRunner {
@@ -99,6 +109,8 @@ export class OrcaService {
   private watcher: BotsWatcher | undefined;
   private readonly runner: OrcaRunner | null;
   private lastFetchAt = 0;
+  /** The last logged problem per bot ID ('' for Orca itself), so each is logged once. */
+  private readonly logged = new Map<string, string>();
 
   constructor(private readonly options: OrcaServiceOptions) {
     this.files = options.files ?? new BotFiles();
@@ -177,10 +189,11 @@ export class OrcaService {
     this.lastFetchAt = this.now().getTime();
     const before = this.status;
     try {
-      const bots = await listBots(runner);
+      const { bots, unreachable } = await listBots(runner);
       const items: OrcaCache['items'] = {};
       const chats: OrcaCache['chats'] = {};
-      await pool(bots, MAX_CONCURRENT_CALLS, async (bot) => {
+      const unread: OrcaCache['unread'] = {};
+      const readBot = async (bot: CliBot) => {
         const all = await listItems(runner, bot.id, true);
         let list = all.items;
         const openCount = Object.entries(all.counts)
@@ -192,6 +205,21 @@ export class OrcaService {
           const seen = new Set(list.map((i) => i.uid));
           list = [...list, ...open.items.filter((i) => !seen.has(i.uid))];
         }
+        // A full list leaves older items out; keep their cached copies (and
+        // history) for a while. A shorter list is complete: what is missing is gone.
+        if (all.items.length >= ITEM_LIST_CAP) {
+          const seen = new Set(list.map((i) => i.uid));
+          const keepAfter = this.now().getTime() - KEEP_CLOSED_MS;
+          list = [
+            ...list,
+            ...(this.cache.items[bot.id] ?? []).filter(
+              (i) =>
+                !seen.has(i.uid) &&
+                !isOpen(i.status) &&
+                (i.closedAt || i.updatedAt) >= keepAfter,
+            ),
+          ];
+        }
         items[bot.id] = list;
         try {
           chats[bot.id] = Math.max(
@@ -201,8 +229,45 @@ export class OrcaService {
         } catch {
           /* Chat activity is optional. */
         }
+      };
+      // This Orca only knows the items of its own bots.
+      const local = bots.filter((b) => !b.server);
+      let silent = 0;
+      let failure: unknown;
+      await pool(local, MAX_CONCURRENT_CALLS, async (bot) => {
+        try {
+          await readBot(bot);
+          this.logged.delete(bot.id);
+        } catch (e) {
+          // One bot must not stop the others: it keeps its last data.
+          if (!(e instanceof OrcaRefusal)) silent++;
+          failure = e;
+          const error =
+            e instanceof Error ? e.message : 'Orca could not read this bot.';
+          unread[bot.id] = {
+            checkedAt:
+              this.cache.unread[bot.id]?.checkedAt ??
+              (this.cache.items[bot.id] ? this.cache.checkedAt : ''),
+            error,
+          };
+          items[bot.id] = this.cache.items[bot.id] ?? [];
+          if (this.cache.chats[bot.id] !== undefined)
+            chats[bot.id] = this.cache.chats[bot.id]!;
+          this.logOnce(bot.id, `Orca could not read bot ${bot.id}`, e);
+        }
       });
       if (this.stopped) return;
+      // No answer for any bot: Orca itself went away after the list.
+      if (local.length && silent === local.length) throw failure;
+      // A paired server that is off is left out of the list; its bots stay.
+      bots.push(
+        ...this.cache.bots.filter(
+          (b) =>
+            b.server &&
+            unreachable.includes(b.server) &&
+            !bots.some((x) => x.id === b.id),
+        ),
+      );
       const checkedAt = this.now().toISOString();
       const live = new Set(
         Object.values(items).flatMap((list) => list.map((i) => i.uid)),
@@ -216,8 +281,18 @@ export class OrcaService {
           this.cache.bots,
           this.cache.items,
           this.cache.chats,
-        ]) !== JSON.stringify([bots, items, chats]);
-      this.cache = { ...this.cache, checkedAt, bots, items, chats, history };
+          this.cache.unread,
+        ]) !== JSON.stringify([bots, items, chats, unread]);
+      this.cache = {
+        ...this.cache,
+        checkedAt,
+        bots,
+        items,
+        chats,
+        unread,
+        history,
+      };
+      this.logged.delete('');
       this.status = { reachable: true, checkedAt, error: '' };
       await this.save();
       if (changed) this.emit();
@@ -228,9 +303,16 @@ export class OrcaService {
         checkedAt: this.cache.checkedAt,
         error: 'Orca is not reachable. Is Orca running?',
       };
-      this.options.log?.('Orca could not be read', e);
+      this.logOnce('', 'Orca could not be read', e);
       if (before.reachable || before.error !== this.status.error) this.emit();
     }
+  }
+
+  private logOnce(key: string, category: string, error: unknown): void {
+    const text = error instanceof Error ? error.message : String(error);
+    if (this.logged.get(key) === text) return;
+    this.logged.set(key, text);
+    this.options.log?.(category, error);
   }
 
   private async save(): Promise<void> {

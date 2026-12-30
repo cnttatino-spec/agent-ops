@@ -97,9 +97,19 @@ function orcaStatus(value: unknown): boolean {
     typeof value.error === 'string'
   );
 }
+function botReadState(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.server === 'string' &&
+    (value.unread === null ||
+      (record(value.unread) &&
+        typeof value.unread.checkedAt === 'string' &&
+        typeof value.unread.error === 'string'))
+  );
+}
 function bot(value: unknown): boolean {
   return (
     record(value) &&
+    botReadState(value) &&
     ['id', 'name', 'agent', 'folder', 'lastActivityAt'].every(
       (key) => typeof value[key] === 'string',
     ) &&
@@ -378,6 +388,7 @@ function scorecard(value: Record<string, unknown>): boolean {
         record(r) &&
         record(r.bot) &&
         typeof r.inOrca === 'boolean' &&
+        botReadState(r) &&
         weekMetrics(r.week) &&
         weekMetrics(r.previous) &&
         record(r.readiness) &&

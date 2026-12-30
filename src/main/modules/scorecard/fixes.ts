@@ -18,6 +18,7 @@ import type {
 import {
   LogInputError,
   readMistakeRecords,
+  refuseSecretRecord,
   refuseSecrets,
 } from '../mistakes/mistakes';
 import {
@@ -152,7 +153,7 @@ async function approveNow(
   if (!rule) throw new LogInputError('Write the rule the bot should follow.');
   if (Array.from(rule).length > MAX_RULE)
     throw new LogInputError(`The rule is longer than ${MAX_RULE} characters.`);
-  refuseSecrets([rule]);
+  refuseSecrets({ rule });
   const { records } = await readMistakeRecords(paths);
   const logged = records.find(
     (r): r is MistakeLogged => r.kind === 'logged' && r.id === input.mistake,
@@ -178,6 +179,7 @@ async function approveNow(
   };
   if (!isMistakeRecord(record))
     throw new LogInputError('The fix is not valid.');
+  refuseSecretRecord(record);
   if (
     !(await createFile(
       paths,

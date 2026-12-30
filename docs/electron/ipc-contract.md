@@ -662,7 +662,11 @@ interface BotJournalEntry {
   status: string;
   title: string;
 }
-interface BotSummary {
+interface BotReadState {
+  server: string; // the paired Orca server the bot lives on; '' for this PC
+  unread: { checkedAt: ISOTime | ''; error: string } | null; // Orca could not read it; when its data is from
+}
+interface BotSummary extends BotReadState {
   id: string; // Orca bot UUID = bot.json id
   name: string;
   agent: string;
@@ -743,7 +747,7 @@ JSON Lines, one file per UTC month:
   logged mistake. Lines are never edited. A proof stores the path or URL only, never the file.
 - **Guards:** text that looks like a password, key or token is refused, every field is capped
   (what 1,000, why 2,000, rule 1,000, note 1,000, ref 1,000 characters; 16 KiB per line, 8 MiB
-  per month file), and the same bot, item and cause within 10 minutes returns the existing ID.
+  per month file), and the same bot, item, cause, what and why within 10 minutes returns the existing ID.
 - **Causes (fixed):** `misread-request`, `wrong-assumption`, `skipped-verification`,
   `incomplete-change`, `regression`, `stale-context`, `tool-misuse`, `rule-not-followed`,
   `unclear-report`, `environment` (never blamed, never recurring), `other`.
@@ -820,9 +824,9 @@ Command line (no window, no lock, exit code 0 or 1, messages on stderr):
 agent-ops.exe --mistake --severity low|medium|high --cause <cause> --what "..." --why "..." --rule "..."
   [--bot <name or ID>] [--item 42] [--after-done] [--found-by self|owner|other-bot|test|user]
   [--rule-ref rules/<file>.md|skill:<name>] [--agent <name>]      -> prints m-<uuid>
-agent-ops.exe --mistake --show [--bot X] [--days 30]
+agent-ops.exe --mistake --show [--bot X] [--days 30] [--limit 30]
 agent-ops.exe --mistake --causes
-agent-ops.exe --mistake --withdraw m-<uuid> [--note "..."]
+agent-ops.exe --mistake --withdraw m-<uuid> [--note "..."]   (from the bot folder only)
 agent-ops.exe --proof --item 42 --kind <kind> --ref "<path or URL>" [--note "..."] [--bot X]  -> prints p-<uuid>
 agent-ops.exe --proof --show --item 42
 ```
@@ -1087,7 +1091,7 @@ interface BotWeekMetrics {
 }
 interface ScorecardWeek { id: string; start: ISOTime; end: ISOTime; complete: boolean; frozen: boolean; frozenAt: ISOTime | ''; partialBots: string[] }
 interface Readiness { state: 'ready' | 'stabilize'; reasons: string[]; weeks: string[] }
-interface ScorecardRow { bot: { id: string; name: string }; inOrca: boolean; week: BotWeekMetrics; previous: BotWeekMetrics; readiness: Readiness }
+interface ScorecardRow extends BotReadState { bot: { id: string; name: string }; inOrca: boolean; week: BotWeekMetrics; previous: BotWeekMetrics; readiness: Readiness }
 interface ScorecardFix { id: string; at: ISOTime; mistake: string; bot: { id: string; name: string }; cause: MistakeCause; item: string; ruleRef: string; rule: string; draft: string; applied: boolean; appliedAt: ISOTime | ''; appliedWhere: string; message: string }
 interface ScorecardResponse { week: ScorecardWeek; previous: ScorecardWeek; rows: ScorecardRow[]; thresholds: ReadinessThresholds; readinessWeeks: string[]; fixes: ScorecardFix[]; weeks: string[]; orcaCheckedAt: ISOTime | ''; folder: string; draftsFolder: string; generatedAt: ISOTime; problems: string[] }
 ```

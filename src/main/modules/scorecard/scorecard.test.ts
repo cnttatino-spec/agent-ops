@@ -5,6 +5,8 @@ import {
   utimesSync,
   mkdirSync,
   readdirSync,
+  rmdirSync,
+  rmSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -17,10 +19,12 @@ import {
   type ProofView,
 } from '../../../shared/contracts';
 import { put, tempDir } from '../../lib/safe-io/test-helpers';
+import { contentProblem } from '../backup/rules';
 import { logMistake, correctMistake } from '../mistakes/mistakes';
 import { logProof } from '../mistakes/proofs';
 import { logPaths } from '../mistakes/store';
 import { emptyCache, saveCache, type OrcaCache } from '../orca/cache';
+import type { BotFiles } from '../orca/files';
 import type { CliEvent, CliItem } from '../orca/cli';
 import {
   parseConfig,
@@ -716,6 +720,180 @@ describe('buildScorecard and frozen snapshots', () => {
     ).toBe(0);
   });
 
+  it('never freezes a week while a log could not be read in full', async () => {
+    const w = await world();
+    await saveCache(w.data, { ...w.cache, checkedAt: LATE.toISOString() });
+    // The proofs of the week's month cannot be read: it is a folder now.
+    const month = path.join(w.paths.proofs, '2026-12.jsonl');
+    const saved = readFileSync(month);
+    rmSync(month);
+    mkdirSync(month);
+    const partial = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(partial.week.frozen).toBe(false);
+    expect(partial.problems.join(' ')).toContain(
+      '2026-W50 is not final: it is not frozen while a log or journal could not be read',
+    );
+    expect(await readSnapshot(w.paths.scorecards, '2026-W50')).toBeNull();
+    rmdirSync(month);
+    writeFileSync(month, saved);
+    const whole = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(whole.week.frozen).toBe(true);
+  });
+
+  it('freezes a week past a bad log line from before it, but not past one it may depend on', async () => {
+    const w = await world();
+    await saveCache(w.data, { ...w.cache, checkedAt: LATE.toISOString() });
+    const month = path.join(w.paths.mistakes, '2026-12.jsonl');
+    const lines = readFileSync(month, 'utf8');
+    // A cut line written on 2 Dec, before 2026-W50 and its items: shown, never blocking.
+    const early = `{"v":1,"id":"m-cut","at":"${new Date(dec(2, 9)).toISOString()}","kind":"logg\n`;
+    writeFileSync(month, early + lines);
+    const s = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(s.problems).toContain(
+      '1 line in 2026-12.jsonl could not be read and was left out.',
+    );
+    expect(s.week.frozen).toBe(true);
+  });
+
+  it('never freezes a week past a bad log line dated in it, after it, or not dated at all', async () => {
+    for (const bad of [
+      `{"v":1,"id":"m-cut","at":"${new Date(dec(10, 9)).toISOString()}","kind":"logg`,
+      `{"v":1,"id":"p-cut","at":"${new Date(dec(15, 9)).toISOString()}","kind":"te`,
+      '{"v":1,"id":"m-cu',
+      'not json at all',
+    ]) {
+      const w = await world();
+      await saveCache(w.data, { ...w.cache, checkedAt: LATE.toISOString() });
+      const month = path.join(w.paths.mistakes, '2026-12.jsonl');
+      writeFileSync(month, readFileSync(month, 'utf8') + bad + '\n');
+      const s = await buildScorecard(w.context(LATE), '2026-W50');
+      expect(s.week.frozen, bad).toBe(false);
+      expect(s.problems.join(' ')).toContain(
+        '2026-W50 is not final: it is not frozen while a log or journal could not be read',
+      );
+      expect(await readSnapshot(w.paths.scorecards, '2026-W50')).toBeNull();
+    }
+  });
+
+  it('never freezes a week past a bad line whose time is outside its own month file', async () => {
+    const w = await world();
+    await saveCache(w.data, { ...w.cache, checkedAt: LATE.toISOString() });
+    // A cut line in the December file that claims 2 November: its time cannot
+    // be trusted, so it counts up to the end of December.
+    const month = path.join(w.paths.mistakes, '2026-12.jsonl');
+    const cut = `{"v":1,"id":"m-cut","at":"2026-11-02T02:00:00.000Z","kind":"logg\n`;
+    writeFileSync(month, cut + readFileSync(month, 'utf8'));
+    const s = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(s.week.frozen).toBe(false);
+    expect(await readSnapshot(w.paths.scorecards, '2026-W50')).toBeNull();
+  });
+
+  it('never freezes a week while a log folder could not be read at all', async () => {
+    const w = await world();
+    await saveCache(w.data, { ...w.cache, checkedAt: LATE.toISOString() });
+    // The proofs folder is a file now: none of its months can be read.
+    rmSync(w.paths.proofs, { recursive: true, force: true });
+    writeFileSync(w.paths.proofs, 'not a folder\n');
+    const s = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(s.problems.join(' ')).toContain('could not be read');
+    expect(s.week.frozen).toBe(false);
+    expect(await readSnapshot(w.paths.scorecards, '2026-W50')).toBeNull();
+  });
+
+  it('never freezes a week past a bad line older than the week but newer than one of its items', async () => {
+    const w = await world();
+    // Item #1, done in 2026-W50, was opened on 1 Dec: a proof for it may date from then.
+    const items = {
+      ...w.cache.items,
+      [ALPHA]: w.cache.items[ALPHA]!.map((i) =>
+        i.number === 1 ? { ...i, createdAt: dec(1, 9) } : i,
+      ),
+    };
+    await saveCache(w.data, {
+      ...w.cache,
+      items,
+      checkedAt: LATE.toISOString(),
+    });
+    const month = path.join(w.paths.proofs, '2026-12.jsonl');
+    const cut = `{"v":1,"id":"p-cut","at":"${new Date(dec(2, 9)).toISOString()}","kind":"te\n`;
+    writeFileSync(month, cut + readFileSync(month, 'utf8'));
+    const s = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(s.week.frozen).toBe(false);
+    // The month before every item and week is read in part: that never blocks.
+    const old = path.join(w.paths.proofs, '2026-11.jsonl');
+    writeFileSync(month, readFileSync(month, 'utf8').replace(cut, ''));
+    mkdirSync(old);
+    const t = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(t.problems).toContain(
+      '2026-11.jsonl is not a regular file and was skipped.',
+    );
+    expect(t.week.frozen).toBe(true);
+  });
+
+  it('keeps every row when one bot could not be read, says so, and freezes nothing newer than its last read', async () => {
+    const w = await world();
+    const far = 'dddddddd-3333-4333-8333-333333333333';
+    const cache: OrcaCache = {
+      ...w.cache,
+      checkedAt: LATE.toISOString(),
+      bots: [
+        ...w.cache.bots,
+        {
+          id: far,
+          name: 'Sample Coach',
+          agent: 'claude',
+          paused: false,
+          server: 'sample-laptop',
+        },
+      ],
+      unread: {
+        [ALPHA]: {
+          checkedAt: new Date(dec(10)).toISOString(),
+          error: 'Orca did not answer.',
+        },
+      },
+    };
+    await saveCache(w.data, cache);
+    const s = await buildScorecard(w.context(LATE), '2026-W50');
+    const row = (id: string) => s.rows.find((r) => r.bot.id === id)!;
+    expect(row(ALPHA).unread?.error).toBe('Orca did not answer.');
+    expect(row(ALPHA).week.done).toBe(2);
+    expect(row(BETA)).toMatchObject({ server: '', unread: null });
+    expect(row(far)).toMatchObject({ server: 'sample-laptop', unread: null });
+    expect(s.problems.join(' ')).toContain(
+      'Sample Alpha is out of date: Orca could not read it (Orca did not answer.).',
+    );
+    // The bot that holds up the frozen weeks is named.
+    expect(
+      s.problems.find((p) => p.startsWith('Sample Alpha is out of date')),
+    ).toContain('No later week becomes final until Orca can read it.');
+    expect(s.week.frozen).toBe(false);
+    expect(await readSnapshot(w.paths.scorecards, '2026-W50')).toBeNull();
+    const text = await runScorecard(['--week', '2026-W50'], {
+      ...w.context(LATE),
+      now: () => LATE,
+    });
+    expect(text.stdout).toContain(
+      'Sample Coach: On another Orca server (sample-laptop), so its tasks are not counted.',
+    );
+    // Read again: the week becomes final.
+    await saveCache(w.data, { ...cache, unread: {} });
+    const later = await buildScorecard(w.context(LATE), '2026-W50');
+    expect(later.week.frozen).toBe(true);
+  });
+
+  it('never freezes a week while the bot journals could not be read', async () => {
+    const w = await world();
+    await saveCache(w.data, { ...w.cache, checkedAt: LATE.toISOString() });
+    const files = {
+      botFolders: () => Promise.reject(new Error('locked')),
+    } as unknown as BotFiles;
+    const s = await buildScorecard({ ...w.context(LATE), files }, '2026-W50');
+    expect(s.week.frozen).toBe(false);
+    expect(s.problems.join(' ')).toContain('bot journals could not be read');
+    expect(await readSnapshot(w.paths.scorecards, '2026-W50')).toBeNull();
+  });
+
   it('replaces a damaged snapshot but never a valid one', async () => {
     const w = await world();
     await saveCache(w.data, { ...w.cache, checkedAt: LATE.toISOString() });
@@ -814,6 +992,14 @@ describe('approve a fix', () => {
       ].sort(),
     );
     expect(path.dirname(draft)).toBe(path.join(w.agentData, 'drafts'));
+    // The record's draft name must not make the backup skip the month's log.
+    expect(
+      contentProblem(
+        readFileSync(
+          path.join(w.agentData, 'logs', 'mistakes', '2026-12.jsonl'),
+        ),
+      ),
+    ).toBe('');
     expect(readFileSync(draft, 'utf8')).toContain(
       'Run the check before saying done.',
     );
